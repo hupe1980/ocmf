@@ -1,25 +1,15 @@
-//! Carrying a record over OCPP, per the OCA application note.
+//! Carrying a record over OCPP, per the OCA application note *Signed Meter Values
+//! in OCPP* v1.0, for OCPP 1.6, 2.0.1 and 2.1.
 //!
-//! `[OCA Signed Meter Values in OCPP v1.0, 2025-02-10]` settles how an OCMF
-//! record travels between a charging station and a CSMS in OCPP 1.6, 2.0.1 and
-//! 2.1. The container is `SignedMeterValueType`, and three of its four fields
-//! are less obvious than they look:
+//! - **`signedMeterData` is Base64 of the OCMF string.** Some stations send the
+//!   string itself; both are read, and [`SignedMeterValue::is_encoded`] tells them
+//!   apart.
+//! - **`signingMethod` is an empty string** for OCMF, because `SA` already says it.
+//! - **`publicKey` is Base64 of `oca:<encoding>:<content-type>:<key>`**, with the
+//!   key as printed on the meter — see [`PublicKey::to_oca_base64`].
 //!
-//! - **`signedMeterData` is Base64 of the OCMF string**, not the string itself.
-//! - **`signingMethod` may be empty**: "May already be included in the
-//!   `signedMeterData` block … If it is already included … then this SHALL be
-//!   an empty string". For OCMF it *is* included, in `SA`.
-//! - **`publicKey` is Base64 of a colon-composed string**:
-//!   `oca:<encoding>:<content-type>:<printed-public-key>`, where the last part
-//!   is the key *as printed on the certified meter*. As far as this crate's
-//!   author could establish, no other open-source implementation reads or
-//!   writes that composition — see [`PublicKey::to_oca_base64`].
-//!
-//! Where the record goes is settled too, and it depends on how the meter
-//! packages readings: start and end in *separate* containers go in two
-//! `sampledValue`s with contexts `Transaction.Begin` and `Transaction.End`;
-//! both in *one* container go in a single `sampledValue` with context
-//! `Transaction.End`. [`MeterValueContext`] names the three.
+//! Start and end in *separate* records go in two `sampledValue`s, both in *one*
+//! record in a single one: see [`MeterValueContext`].
 //!
 //! # Example
 //!
@@ -81,19 +71,12 @@ impl MeterValueContext {
         }
     }
 
-    /// The context a record should be sent under, from its own markers.
+    /// The context a record should be sent under, from its own markers. A record
+    /// holding both the begin and the end goes under `Transaction.End`, as the
+    /// application note prescribes.
     ///
-    /// A record holding both the begin and the end goes under
-    /// `Transaction.End`, which is what the application note prescribes for a
-    /// single container.
-    ///
-    /// **The transparency container disagrees, and both are right.** The same
-    /// record goes into a S.A.F.E. `<value>` with no context and no transaction
-    /// id at all, because there the attribute is what
-    /// `Verifier.verifyTransaction` *pairs* on and a self-contained record has
-    /// nothing to be paired with — see [`crate::xml::Values::from_records`].
-    /// One record, two containers, two conventions; neither can borrow the
-    /// other's answer.
+    /// The transparency container has another rule for the same record: see
+    /// [`crate::xml::Values::from_records`].
     #[must_use]
     pub fn for_record(record: &Record<'_>) -> Self {
         let p = record.payload();
@@ -176,23 +159,49 @@ impl SignedMeterValue {
         }
     }
 
-    /// The OCMF record text this value carries.
+    /// Whether `signedMeterData` is Base64, as the application note requires.
+    ///
+    /// `false` when it holds the record's plain text, which stations in the
+    /// field send. The two cannot be confused: `|` is not in the Base64
+    /// alphabet. [`Self::record_text`] reads both.
+    #[must_use]
+    pub fn is_encoded(&self) -> bool {
+        !self.signed_meter_data.trim_start().starts_with("OCMF|")
+    }
+
+    /// What `signingMethod` says, when that is not the record's own algorithm.
+    ///
+    /// Verification always follows the record: `SA` is what the specification
+    /// defines, and neither field is signed. A difference is worth knowing all
+    /// the same — one of the two is wrong, and a CSMS that chooses the curve by
+    /// the envelope will refuse a record this crate verifies.
+    #[must_use]
+    pub fn signing_method_conflict(&self, record: &Record<'_>) -> Option<&str> {
+        let named = self.signing_method.trim();
+        let same = record
+            .signature()
+            .algorithm()
+            .is_some_and(|a| a.as_str().eq_ignore_ascii_case(named));
+        (!named.is_empty() && !same).then_some(named)
+    }
+
+    /// The OCMF record text this value carries, decoded when
+    /// [it is encoded](Self::is_encoded).
     ///
     /// # Errors
     ///
     /// The Base64 or the UTF-8 inside it was invalid.
     pub fn record_text(&self) -> Result<String, OcppError> {
+        if !self.is_encoded() {
+            return Ok(self.signed_meter_data.clone());
+        }
         let bytes = base64_decode(&self.signed_meter_data).ok_or(OcppError::NotBase64 {
             field: "signedMeterData",
         })?;
         String::from_utf8(bytes).map_err(|_| OcppError::NotUtf8)
     }
 
-    /// The record this value carries, owned and checked.
-    ///
-    /// The convenient shape: `signedMeterData` is Base64 of the record's text,
-    /// so the text has to be materialised before it can be borrowed from, and
-    /// a [`RecordBuf`] is the type that owns it. Verification is then
+    /// The record this value carries, owned and checked. Verify it with
     /// `ocmf::verify(&buf.record()?, &key)`.
     ///
     /// # Errors
@@ -352,6 +361,39 @@ mod tests {
             not_a_record.record(),
             Err(OcppError::Record(crate::ParseError::NotOcmf))
         ));
+    }
+
+    #[test]
+    fn plain_text_is_read_and_told_apart() {
+        let r = Record::parse(KEBA).unwrap();
+        let mut smv = SignedMeterValue::from_record(&r, None);
+        assert!(smv.is_encoded());
+        smv.signed_meter_data = String::from(KEBA);
+        assert!(!smv.is_encoded());
+        assert_eq!(smv.record_text().unwrap(), KEBA);
+        assert_eq!(smv.record().unwrap().as_str(), KEBA);
+    }
+
+    #[test]
+    fn a_signing_method_that_contradicts_the_record_is_visible() {
+        let r = Record::parse(KEBA).unwrap();
+        let mut smv = SignedMeterValue::from_record(&r, None);
+        assert_eq!(
+            smv.signing_method_conflict(&r),
+            None,
+            "empty, as the note asks"
+        );
+        smv.signing_method = String::from("ECDSA-secp256r1-SHA256");
+        assert_eq!(
+            smv.signing_method_conflict(&r),
+            None,
+            "redundant, and right"
+        );
+        smv.signing_method = String::from("ECDSA-secp256k1-SHA256");
+        assert_eq!(
+            smv.signing_method_conflict(&r),
+            Some("ECDSA-secp256k1-SHA256")
+        );
     }
 
     #[test]

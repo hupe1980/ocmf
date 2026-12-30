@@ -1,0 +1,26 @@
+# ocmf
+
+> A Rust library and command-line tool to read, verify and sign Open Charge Metering Format (OCMF) records, the signed meter values of EV charging stations. Independent and unofficial: not affiliated with or certified by S.A.F.E. e.V. or the Open Charge Alliance.
+
+Library: `cargo add ocmf`. Tool: `brew install hupe1980/tap/ocmf` or `cargo install ocmf --features cli`. Licence: MIT OR Apache-2.0.
+
+A valid signature proves that the holder of one private key produced those exact bytes. It does not prove whose key it is, that a session is complete, or that a value may be billed.
+
+## Docs
+
+- [Getting started](https://hupe1980.github.io/ocmf/docs/getting-started/): install, parse, verify
+- [The signed-bytes rule](https://hupe1980.github.io/ocmf/docs/the-signed-bytes-rule/): what the signature covers
+- [Reading records](https://hupe1980.github.io/ocmf/docs/reading-records/): payload fields and readings
+- [Deviations and profiles](https://hupe1980.github.io/ocmf/docs/deviations-and-profiles/): departures from the specification
+- [Verifying](https://hupe1980.github.io/ocmf/docs/verifying/): keys, algorithms, errors
+- [Signing](https://hupe1980.github.io/ocmf/docs/signing/): building and signing records
+- [Sessions](https://hupe1980.github.io/ocmf/docs/sessions/): checking a whole charging transaction
+- [Transports](https://hupe1980.github.io/ocmf/docs/transports/): OCPP and transparency XML
+- [CLI reference](https://hupe1980.github.io/ocmf/docs/cli/): commands and exit codes
+- [Conformance suite](https://hupe1980.github.io/ocmf/docs/conformance/): test records for any implementation
+- [Feature flags and no_std](https://hupe1980.github.io/ocmf/docs/feature-flags/): Cargo features
+- [FAQ](https://hupe1980.github.io/ocmf/docs/faq/): common questions
+
+## API
+
+- [docs.rs](https://docs.rs/ocmf): full API reference

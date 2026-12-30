@@ -41,4 +41,10 @@ path = "fuzz_targets/verify.rs"
 test = false
 doc  = false
 
+[[bin]]
+name = "container"
+path = "fuzz_targets/container.rs"
+test = false
+doc  = false
+
 [workspace]

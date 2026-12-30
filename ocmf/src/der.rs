@@ -1,11 +1,8 @@
 //! A deliberately lenient DER reader for the two structures OCMF needs.
 //!
-//! The legally recognised verifier reads `SD` and public keys through
-//! `BouncyCastle`'s `ASN1InputStream`, which accepts things DER forbids:
-//! non-minimal length encodings, `INTEGER`s with redundant leading zeros, and
-//! trailing bytes after the outermost value. A record that the official tool
-//! accepts must not be refused here — so this reader accepts the same set, and
-//! **reports** every leniency it used as
+//! The reference verifier reads `SD` and public keys through `BouncyCastle`,
+//! which accepts what DER forbids: non-minimal lengths, redundant leading zeros
+//! and trailing bytes. This reader accepts the same set and reports it as
 //! [`DeviationKind::NonCanonicalDer`](crate::DeviationKind::NonCanonicalDer).
 //!
 //! Nothing is ever re-encoded. A signature read from a record and written back
@@ -142,14 +139,9 @@ pub fn read_ecdsa_signature(bytes: &[u8]) -> Option<DerSignature> {
 
 /// Strips the sign byte from a DER `INTEGER`, reporting whether it was minimal.
 ///
-/// A DER `INTEGER` is two's-complement, so a scalar whose top bit is set needs
-/// a leading `0x00`. Real signers omit it: `test.xml` in the reference corpus
-/// carries `02 18 e1 0a …` on secp192r1, which as DER is a *negative* integer
-/// and as an ECDSA scalar is obviously not. `BouncyCastle` — and therefore the
-/// legally recognised verifier — reads these through `getPositiveValue()`, so
-/// this reader takes the unsigned magnitude too, and reports the encoding as
-/// non-canonical. Refusing it would mean answering "malformed" where the
-/// official tool answers "does not verify", which is a worse kind of wrong.
+/// A scalar whose top bit is set needs a leading `0x00`, and real signers omit it.
+/// `BouncyCastle` reads the unsigned magnitude through `getPositiveValue()`; so does
+/// this, and reports the encoding as non-canonical.
 fn trim_integer(v: &[u8]) -> Option<(&[u8], bool)> {
     let first = *v.first()?;
     let mut i = 0;

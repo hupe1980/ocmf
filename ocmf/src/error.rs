@@ -109,6 +109,12 @@ pub enum KeyError {
     #[error("public key text is neither hexadecimal nor Base64")]
     NotEncoded,
 
+    /// PEM armour that is broken, or around something other than a public key —
+    /// the message says which, because a file holding a *private* key is the
+    /// mistake worth naming.
+    #[error("unreadable PEM: {0}")]
+    Pem(&'static str),
+
     /// An OCA composite key string (`oca:<encoding>:<content-type>:<key>`) was
     /// malformed.
     #[error("malformed OCA public key composition: {0}")]
@@ -186,13 +192,9 @@ pub enum VerifyError {
     SignatureScalars,
 
     /// The signature is the high half of ECDSA's malleable pair, and
-    /// [`Malleability::RejectHighS`](crate::Malleability::RejectHighS) is in
-    /// force.
+    /// [`Malleability::RejectHighS`](crate::Malleability::RejectHighS) is in force.
     ///
-    /// Not an authenticity failure: `(r, s)` and `(r, n − s)` are the same
-    /// statement and OCMF permits either. The reference verifier accepts both,
-    /// so this is only ever a policy answer — the deduplication hazard it
-    /// exists for is handled by keying on
+    /// A policy answer, not an authenticity failure. To deduplicate, key on
     /// [`Record::payload_digest`](crate::Record::payload_digest).
     #[error("signature `s` is above n/2 on {curve} and the low form was required")]
     HighSSignature {
@@ -210,6 +212,15 @@ pub enum VerifyError {
     KeyNotOnCurve {
         /// The curve the point was checked against.
         curve: &'static str,
+    },
+
+    /// The cryptographic backend failed for a reason of its own — out of
+    /// memory, or an OpenSSL provider that refuses the operation, as a FIPS
+    /// policy does. Nothing is known about the signature.
+    #[error("the cryptographic backend failed: {reason}")]
+    Backend {
+        /// Which step failed.
+        reason: &'static str,
     },
 
     /// The signature is well-formed and does not match.

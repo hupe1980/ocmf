@@ -1,16 +1,9 @@
 //! Exact decimals that remember how they were written.
 //!
-//! `RV` is a physical quantity whose *number of decimal places is part of the
-//! statement*: `2935.600` says three valid digits, and `[OCMF Tab. 7]` is
-//! explicit that "the representation must not be transformed … since this
-//! would change the representation of the physical quantity and thus
-//! potentially the number of valid digits".
-//!
-//! A `f64` cannot hold that — `9.2` becomes `9.199999999999999289…`, which is
-//! S.A.F.E. issue #33 — and the reference verifier compares start and stop
-//! readings as Java `double`s. Here a number is a [`Decimal`] parsed from the
-//! token's own text, carrying that text alongside, so arithmetic is exact and
-//! reproduction is byte-identical.
+//! `2935.600` states three valid decimal places, and `[OCMF Tab. 7]` says "the
+//! representation must not be transformed". An `f64` cannot hold that, nor `9.2`.
+//! A number here is a [`Decimal`] parsed from the token's own text, with that text
+//! kept alongside.
 //!
 //! # Example
 //!
@@ -21,7 +14,7 @@
 //! let value = record.payload().readings()[0].value().unwrap();
 //!
 //! // The value for arithmetic, the text for reproduction, and the scale
-//! // because "0.2596" states four valid decimal places and 0.259_600 does not.
+//! // because `0.2596` states four valid decimal places and `0.259600` states six.
 //! assert_eq!(value.as_str(), "0.2596");
 //! assert_eq!(value.scale(), 4);
 //! assert_eq!(value.value().to_string(), "0.2596");
@@ -69,17 +62,11 @@ impl<'a> Number<'a> {
         self.value.scale()
     }
 
-    /// Reads a numeric field, whichever of the two shapes it arrived in.
-    ///
-    /// `Err` carries the text that could not be read, so the caller can report
-    /// it verbatim. It is never a reason to refuse the record: a number nobody
-    /// can hold exactly is not a meter reading, and everything else about the
-    /// record — including its signature — is unaffected.
+    /// Reads a numeric field, quoted or not.
     ///
     /// # Errors
     ///
-    /// The offending text, when it is not an exact decimal or is not a scalar
-    /// at all.
+    /// The offending text, when it is not an exact decimal or not a scalar.
     pub(crate) fn from_value(v: &Value<'a>) -> Result<Self, &'a str> {
         match v {
             Value::Number(n) => Self::build(n.as_str(), false),
@@ -108,7 +95,7 @@ impl<'a> Number<'a> {
         // than 28 decimal places, is refused rather than rounded. No meter
         // writes one; a crafted record might, and rounding money is the one
         // thing this crate must never do.
-        let value = Decimal::from_str_exact(digits).map_err(|_| text)?;
+        let value = exact_decimal(digits).ok_or(text)?;
         Ok(Self {
             text,
             value,
@@ -117,13 +104,52 @@ impl<'a> Number<'a> {
     }
 }
 
+/// Reads a JSON number literal exactly, exponent included, or not at all.
+///
+/// `1.50e-2` is `0.0150`: the exponent moves the point and the digits stay, so
+/// the number of stated digits survives. `Decimal::from_scientific` is not
+/// used because it rounds where the digits do not fit.
+fn exact_decimal(text: &str) -> Option<Decimal> {
+    // Hardly any meter writes an exponent, so it is looked for second.
+    if let Ok(plain) = Decimal::from_str_exact(text) {
+        return Some(plain);
+    }
+    let (mantissa, exponent) = text.split_once(['e', 'E'])?;
+    let mantissa = Decimal::from_str_exact(mantissa).ok()?;
+    let exponent: i64 = exponent.parse().ok()?;
+    let scale = i64::from(mantissa.scale()).checked_sub(exponent)?;
+    if let Ok(scale) = u32::try_from(scale) {
+        return Decimal::try_from_i128_with_scale(mantissa.mantissa(), scale).ok();
+    }
+    // The point moves past the last digit: whole tens, hundreds, …
+    let zeros = u32::try_from(scale.checked_neg()?).ok()?;
+    let shifted = mantissa
+        .mantissa()
+        .checked_mul(10i128.checked_pow(zeros)?)?;
+    Decimal::try_from_i128_with_scale(shifted, 0).ok()
+}
+
+/// `a − b`, exact, or `None` when a [`Decimal`] cannot hold it.
+///
+/// `Decimal`'s own subtraction panics on overflow, and `checked_sub` *rounds*
+/// when the operands have different scales and the result does not fit 96 bits.
+/// Neither is a thing to do to a meter reading.
+#[must_use]
+pub fn exact_difference(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let scale = a.scale().max(b.scale());
+    let at_scale = |d: Decimal| {
+        d.mantissa()
+            .checked_mul(10i128.checked_pow(scale - d.scale())?)
+    };
+    let difference = at_scale(a)?.checked_sub(at_scale(b)?)?;
+    Decimal::try_from_i128_with_scale(difference, scale).ok()
+}
+
 /// `-? digit+ ( '.' digit+ )?` — no separators, no leading `+`, no exponent.
 ///
-/// Deliberately *narrower* than JSON, which permits an exponent: `RV` states a
-/// number of valid decimal places and `1.0e3` states none of them. It is
-/// applied only to a **quoted** number, because an unquoted one has already
-/// been through the reader's JSON grammar and an exponent there is lawful text
-/// this crate has no business refusing.
+/// Deliberately *narrower* than JSON, which permits an exponent. It is applied
+/// only to a **quoted** number, because an unquoted one has already been
+/// through the reader's JSON grammar, where an exponent is lawful.
 fn is_plain_decimal(s: &str) -> bool {
     let s = s.strip_prefix('-').unwrap_or(s);
     let (int, frac) = s.split_once('.').map_or((s, None), |(i, f)| (i, Some(f)));
@@ -186,6 +212,41 @@ mod tests {
         let n = Number::build("       9.038", true).unwrap();
         assert_eq!(n.as_str(), "       9.038", "reproduction uses the text");
         assert_eq!(n.value().to_string(), "9.038");
+    }
+
+    #[test]
+    fn an_exponent_is_read_exactly_or_not_at_all() {
+        for (text, want) in [
+            ("1.50e-2", "0.0150"),
+            ("1.0e-3", "0.0010"),
+            ("1.5E3", "1500"),
+            ("-2e+1", "-20"),
+            ("123.456e2", "12345.6"),
+        ] {
+            assert_eq!(num(text).value().to_string(), want, "{text}");
+            assert_eq!(num(text).as_str(), text, "reproduction uses the text");
+        }
+        for text in [
+            "1e99",
+            "1e-99",
+            "1e99999999999999999999",
+            "9e-9223372036854775808",
+        ] {
+            assert!(Number::build(text, false).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_difference_is_exact_or_absent_and_never_panics() {
+        let d = |s: &str| Decimal::from_str_exact(s).unwrap();
+        let diff = |a: &str, b: &str| exact_difference(d(a), d(b)).map(|v| v.to_string());
+        assert_eq!(diff("12.500", "10").as_deref(), Some("2.500"));
+        assert_eq!(diff("1", "1.000").as_deref(), Some("0.000"));
+        let max = "79228162514264337593543950335";
+        assert_eq!(diff(max, &alloc::format!("-{max}")), None);
+        // `checked_sub` answers here, with the tenth rounded away.
+        assert!(d(max).checked_sub(d("0.1")).is_some());
+        assert_eq!(diff(max, "0.1"), None);
     }
 
     #[test]

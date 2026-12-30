@@ -1,15 +1,9 @@
 //! Departures from the specification, reported rather than swallowed.
 //!
-//! Two failure modes are equally bad. A strict parser rejects nine real
-//! records in ten — 89 % of the reference corpus omits `MS`, which
-//! `[OCMF Tab. 3]` marks `1..1` — and a lawful charging session becomes
-//! unbillable for a schema reason. A lenient parser accepts everything, and an
-//! operator never learns that their fleet emits records the official
-//! Transparenzsoftware will reject.
-//!
-//! So parsing runs in a [`Profile`], every departure becomes a [`Deviation`]
-//! with a spec citation, and the profile decides whether the collection is
-//! fatal or informative. Nobody has to choose between working and knowing.
+//! 89 % of the reference corpus omits `MS`, which `[OCMF Tab. 3]` marks `1..1`. A
+//! strict parser would refuse those records; a silent one would never tell an
+//! operator what the official tool will reject. So every departure is a
+//! [`Deviation`] with a citation, and the [`Profile`] decides which are fatal.
 //!
 //! # Example
 //!
@@ -285,10 +279,10 @@ macro_rules! deviation_kinds {
             ///
             /// The [`Departure::Advisory`] kinds are the ones the specification
             /// (or the JSON reference it cites) *permits*: the payload's
-            /// whitespace, carry-forward, an absent `FV`, a duplicate key, a
-            /// high-`s` signature, and a record that is ahead of the reference
-            /// verifier rather than of the document. Everything else is a
-            /// breach.
+            /// whitespace, carry-forward, an absent `FV`, two flags from one
+            /// group, a high-`s` signature, and a record that is ahead of the
+            /// reference verifier rather than of the document. Everything else
+            /// is a breach.
             #[must_use]
             pub const fn departure(self) -> Departure {
                 match self { $(Self::$name => Departure::$departure,)* }
@@ -335,11 +329,16 @@ deviation_kinds! {
         message: "record carries the withdrawn fourth (public key) section",
     }
 
-    /// The same key appears twice in one JSON object. Undefined by the
-    /// specification's JSON reference; the last value is used.
+    /// The same key appears twice in one JSON object.
+    ///
+    /// Every table gives its keys a cardinality of at most one, and RFC 8259
+    /// says names should be unique. Parsers disagree about which value counts,
+    /// so one signature covers two statements. The last value is used, a
+    /// reading written this way is never billable, and
+    /// [`Reading::doubtful`](crate::Reading::doubtful) names the field.
     DuplicateKey => {
-        spec: "OCMF §JSON based OCMF Format",
-        departure: Advisory,
+        spec: "OCMF Tab. 1-8, RFC 8259 §4",
+        departure: Specification,
         reference_rejects: false,
         message: "duplicate JSON key",
     }
@@ -360,18 +359,12 @@ deviation_kinds! {
         message: "number is not in RFC 8259 form",
     }
 
-    /// A backslash escape inside a JSON string that RFC 8259 does not define
-    /// (`\\q`), a `\\u` that is not followed by four hexadecimal digits, or an
-    /// unpaired surrogate.
+    /// A backslash escape RFC 8259 does not define (`\\q`), a `\\u` without four
+    /// hexadecimal digits, or an unpaired surrogate.
     ///
-    /// json.org — the JSON reference the specification actually cites — is no
-    /// clearer about these than RFC 8259 is generous, and implementations
-    /// disagree: `serde_json` refuses the record, Gson takes the character
-    /// after the backslash. This reader takes the character *and says so*,
-    /// because a record two conforming parsers read differently is the exact
-    /// shape of a billing dispute. An unpaired surrogate cannot be represented
-    /// in a Rust `str` at all and decodes to U+FFFD; the original bytes are
-    /// still reachable through the raw text.
+    /// `serde_json` refuses such a record and Gson takes the character after the
+    /// backslash. This reader takes the character and says so. An unpaired surrogate
+    /// decodes to U+FFFD; the raw text keeps the original.
     InvalidStringEscape => {
         spec: "RFC 8259",
         departure: Specification,
@@ -466,16 +459,9 @@ deviation_kinds! {
         message: "`IF` carries two flags from the same group",
     }
 
-    /// The record names no serial number and no charge point, so nothing ties
-    /// it to a signature component.
-    ///
-    /// `[OCMF §Relation of Serial Numbers, Charge Point and Public Key]` marks
-    /// `GS` and `MS` *conditionally* mandatory and then says what the condition
-    /// is: the meter's serial, or the gateway's, or — "alternatively, a direct
-    /// identification of the charge point can be made" — `CT` with `CI`. A
-    /// record with none of the three cannot be bound to a key by any route the
-    /// specification describes, which is the one question a signature does not
-    /// answer on its own.
+    /// The record names no meter serial, no gateway serial and no `CT` with `CI`.
+    /// `[OCMF §Relation of Serial Numbers, Charge Point and Public Key]` requires one
+    /// of the three; without it, no key can be bound to the record.
     SourceUnidentifiable => {
         spec: "OCMF §Relation of Serial Numbers, Charge Point and Public Key",
         departure: Specification,
@@ -508,16 +494,9 @@ deviation_kinds! {
         message: "unknown key outside the reserved extension initials",
     }
 
-    /// A field carries a value the closed table for that field does not
-    /// define — an `ST` letter outside `[OCMF Tab. 10]`, an `RU` outside
-    /// `[OCMF Tab. 20]`, a `CT` outside `[OCMF Tab. 18]`, and so on.
-    ///
-    /// The value is kept verbatim and every predicate that could authorise
-    /// money answers `false` for it (D22). Saying so is the other half: a
-    /// station that writes `"RU":"sec"` — two readings in the reference corpus
-    /// do — has emitted a record no conformant reader can price, and the
-    /// manufacturer should hear it from `ocmf explain` rather than from a
-    /// notified body.
+    /// A value outside the closed table for its field: an `ST` letter outside
+    /// `[OCMF Tab. 10]`, an `RU` outside `[OCMF Tab. 20]`, a `CT` outside
+    /// `[OCMF Tab. 18]`, and so on. It is kept verbatim and is never billable.
     UndefinedTableValue => {
         spec: "OCMF Tab. 8, 10-11, 17-22",
         departure: Specification,
@@ -525,16 +504,11 @@ deviation_kinds! {
         message: "value is not one the table defines",
     }
 
-    /// A field's JSON type is not the one its table states, and no leniency
-    /// covers it: an `RD` that is not an array, an `IS` that is not a boolean,
-    /// an `LC` that is not an object, a scalar field holding a structure.
+    /// A field's JSON type is not the one its table states and the value cannot be
+    /// used: an `RD` that is not an array, an `IS` that is not a boolean.
+    /// [`Deviation::value`] carries the JSON kind that was found.
     ///
-    /// The value cannot be used, so the typed view does not carry it — but the
-    /// *record* survives, because the payload is the evidence a dispute turns
-    /// on and one bad field is not a reason to lose it. Distinct from
-    /// [`Self::ScalarFieldNotAString`], which is the case where the value was
-    /// usable as text and was used. The [`Deviation::value`] carries the JSON
-    /// kind that was found.
+    /// A scalar that was usable as text is [`Self::ScalarFieldNotAString`].
     FieldTypeMismatch => {
         spec: "OCMF Tab. 1-8",
         departure: Specification,
@@ -556,20 +530,6 @@ deviation_kinds! {
         departure: Specification,
         reference_rejects: false,
         message: "`PG` is not a context letter followed by digits",
-    }
-
-    /// `RD` held more readings than [`Limits::readings`](crate::Limits) allows
-    /// and the surplus was dropped.
-    ///
-    /// The one place in this crate where something is truncated rather than
-    /// reported and kept — because the point of a bound is to bound the work.
-    /// The record, its text and its signature are untouched; the typed view is
-    /// short, and says so. The largest real record carries six readings.
-    ReadingsTruncated => {
-        spec: "OCMF §Readings",
-        departure: Advisory,
-        reference_rejects: false,
-        message: "`RD` holds more readings than the configured limit allows",
     }
 
     /// `LC` is present and omits `LR` or `LU`, which `[OCMF Tab. 24]` marks
@@ -606,15 +566,9 @@ deviation_kinds! {
         message: "`FV` is not `<major>.<minor>`",
     }
 
-    /// `FV` names a format version the reference verifier will not dispatch on.
-    ///
-    /// Not a departure from anything: the specification is at 1.4 and a record
-    /// may say so. It is a departure from the **legally recognised
-    /// implementation**, whose version dispatch reads `version <= 1.3` after a
-    /// `MAX_VERSION = 1.5` check and answers "not compatible" (checked against
-    /// `def928b`). A station shipping `FV: "1.4"` today will have its records
-    /// refused by the tool a driver runs, and that is worth hearing before the
-    /// driver finds out.
+    /// `FV` names a version the reference verifier refuses: it reads up to 1.3
+    /// (checked against `def928b`). The specification is at 1.4, so the record is
+    /// lawful, and the tool a driver runs will not take it.
     FormatVersionAheadOfReference => {
         spec: "S.A.F.E. Transparenzsoftware def928b",
         departure: Advisory,
@@ -666,14 +620,10 @@ deviation_kinds! {
     }
 
     /// A reading has no value for a field `[OCMF Tab. 7]` marks `1..1`, and no
-    /// earlier reading in the record supplies one.
+    /// earlier reading supplies one. `TM` and `ST` are required on every reading, `RU`
+    /// wherever there is an `RV`.
     ///
-    /// Distinct from [`Self::CarriedForwardMandatoryField`], which is the
-    /// *lawful* case. `TM` and `ST` are required on every reading; `RU` is
-    /// required wherever there is an `RV`, because the exemption the table
-    /// grants — "can be omitted if only the occurrence of an error condition
-    /// (event) of the meter is to be indicated" — is an exemption for readings
-    /// that report no value at all.
+    /// [`Self::CarriedForwardMandatoryField`] is the lawful case.
     MandatoryReadingFieldMissing => {
         spec: "OCMF Tab. 7",
         departure: Specification,
@@ -865,14 +815,13 @@ mod tests {
     #[test]
     fn strict_refuses_breaches_and_keeps_what_the_specification_permits() {
         // The whole point of the split: whitespace inside the payload, an
-        // absent `FV`, carry-forward and a duplicate key are all things the
+        // absent `FV` and carry-forward are all things the
         // specification (or the JSON reference it cites) *permits*. A profile
         // that calls itself "the specification as written" and refuses them is
         // refusing its own reading.
         for lawful in [
             DeviationKind::PrettyPrintedPayload,
             DeviationKind::CarriedForwardMandatoryField,
-            DeviationKind::DuplicateKey,
             DeviationKind::FormatVersionMissing,
             DeviationKind::FormatVersionAheadOfReference,
             DeviationKind::HighSSignature,
@@ -882,6 +831,7 @@ mod tests {
         }
         for breach in [
             DeviationKind::MeterSerialMissing,
+            DeviationKind::DuplicateKey,
             DeviationKind::UndefinedTableValue,
             DeviationKind::RvIsString,
             DeviationKind::ObisNonCanonical,
@@ -922,13 +872,13 @@ mod tests {
     /// are, and a kind added without deciding what it departs from moves one.
     #[test]
     fn the_catalogue_is_the_size_the_documentation_says_it_is() {
-        assert_eq!(DeviationKind::ALL.len(), 47, "kinds in the catalogue");
+        assert_eq!(DeviationKind::ALL.len(), 46, "kinds in the catalogue");
         assert_eq!(
             DeviationKind::ALL
                 .iter()
                 .filter(|k| k.departure() == Departure::Advisory)
                 .count(),
-            8,
+            6,
             "lawful findings a reader still needs to know"
         );
         assert_eq!(

@@ -1,7 +1,10 @@
 +++
 title = "Transports"
-description = "Move an OCMF record: the OCPP SignedMeterValueType container with its oca: public-key composition, and the S.A.F.E. transparency XML a driver checks a bill with."
+description = "Carry OCMF records in the OCPP SignedMeterValueType, with its oca: public key, and in the S.A.F.E. transparency XML that drivers check bills with."
 weight = 8
+
+[extra]
+seo_title = "OCMF over OCPP and transparency XML"
 +++
 
 OCMF defines a record, not a way to move it. The crate implements the two
@@ -52,7 +55,16 @@ key.to_oca_base64();                    // what an OCPP `publicKey` should conta
 ocmf::PublicKey::from_oca(text, hint)?; // and back
 ```
 
-A plain Base64 or hex key in that field is also accepted.
+A plain Base64, hex or PEM key in that field is also accepted.
+
+### What stations send instead
+
+Some stations put the record itself into `signedMeterData`, not Base64 of it.
+`record_text()` and `record()` read both, and `is_encoded()` says which it was.
+
+`signing_method_conflict(&record)` returns what `signingMethod` says when that is
+not the record's own algorithm. Verification follows the record; the difference
+matters to a CSMS that chooses the curve by the envelope.
 
 ### Where a record goes
 
@@ -121,8 +133,13 @@ Set the fields on `ValueEntry` directly to say something else.
 
 ### Details
 
-- **The element text is the record, byte for byte.** Re-wrapping, re-indenting
-  or re-escaping it invalidates the signature; the writer escapes minimally.
+- **The element text is the record, character for character.** What
+  `to_xml()` writes reads back identically, line breaks and all. A character
+  XML 1.0 has no way to write, such as most control characters, is an
+  `XmlError::Unrepresentable` and not a damaged file.
+- **A file the reader would have to guess about is refused**: one that is cut
+  short, one with an element twice or in the wrong place, one with an entity
+  nobody defined. Elements the schema does not name are skipped.
 - **Not every value is OCMF.** S.A.F.E.'s files also carry `ISA_EDL_40_P` and
   `SML_EDL40_P` values. `ValueEntry::is_ocmf()` says which, and `ocmf verify`
   skips the others by name.

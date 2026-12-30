@@ -1,14 +1,6 @@
-//! Generates `conformance/suite.json`.
-//!
-//! The specification ships no conformance suite, so every implementation
-//! decides on its own what "reads an OCMF record" means and the disagreements
-//! surface years later in a dispute. This builds the missing artefact: one case
-//! per value of every closed table, one per departure real meters make, one per
-//! algorithm, and a set of records that must be refused.
-//!
-//! Every signed case is **re-verified before it is written**, so a generation
-//! that produces a record which does not verify fails here rather than in
-//! somebody else's CI.
+//! Generates `conformance/suite.json`: one case per value of every closed table,
+//! per departure real meters make and per algorithm, and records that must be
+//! refused. Every signed case is verified before it is written.
 
 use std::fmt::Write as _;
 
@@ -90,7 +82,7 @@ fn built(
 ) -> Result<Case> {
     // Pinned rather than derived: every case in the suite should differ from
     // its neighbours in exactly the one thing it tests, and 1.3 is the newest
-    // version the legally recognised verifier dispatches on (R7).
+    // version the legally recognised verifier dispatches on.
     let b = RecordBuilder::new()
         .format_version("1.3")
         .gateway("ocmf conformance", "CONF-1", "0.1.0")
@@ -556,6 +548,54 @@ fn cases() -> Result<Vec<Case>> {
         Some(k.clone()),
     )?);
 
+    out.push(raw(
+        "table/surrogate-pair-escape",
+        "table",
+        "GI with a character outside the BMP as a \\uXXXX pair, as RFC 8259 §7 has it",
+        sign_payload(
+            &payload_with("", &reading_json(""))
+                .replace("ocmf conformance", r"ocmf \ud83d\udd0c conformance"),
+            "ECDSA-secp256r1-SHA256",
+        )?,
+        Some(k.clone()),
+    )?);
+
+    out.push(raw(
+        "table/number-with-exponent",
+        "table",
+        "RV = 1.5e2, which RFC 8259 §6 allows: 150, exactly",
+        sign_payload(
+            &payload_with("", &reading_json("")).replace("100.000", "1.5e2"),
+            "ECDSA-secp256r1-SHA256",
+        )?,
+        Some(k.clone()),
+    )?);
+
+    // Import and export interleaved, as a bidirectional meter writes them. Each
+    // register has its own begin and end, and neither is a duplicate.
+    let bidirectional = {
+        let at = |tm: &str, value: &str, register| {
+            ReadingSpec::new(
+                time(tm),
+                Decimal::from_str_exact(value).unwrap(),
+                register,
+                Unit::KWh,
+            )
+        };
+        let export = "01-00:C1.08.00*FF";
+        [
+            at(BEGIN_TM, "100.000", OBIS).begin(),
+            at(BEGIN_TM, "4.405", export).begin(),
+            at(END_TM, "129.500", OBIS).end(),
+            at(END_TM, "4.500", export).end(),
+        ]
+    };
+    out.push(built(
+        "table/two-registers",
+        "an import and an export register, each with one begin and one end [OCMF Tab. 25]",
+        |b| bidirectional.into_iter().fold(b, RecordBuilder::reading),
+    )?);
+
     // ── One case per departure real meters make ────────────────────────────
     let dev = |id: &str, description: &str, payload: String| -> Result<Case> {
         raw(
@@ -642,6 +682,22 @@ fn cases() -> Result<Vec<Case>> {
         "duplicate-key",
         "the same key twice in one object — undefined by the spec's JSON reference",
         payload_with("", &reading_json("")).replace(r#""RV":100.000"#, r#""RV":1,"RV":100.000"#),
+    )?);
+    out.push(dev(
+        "duplicate-key-top-level",
+        "PG twice: two readers may put the record in two places of the sequence",
+        payload_with("", &reading_json("")).replace(r#""PG":"T1""#, r#""PG":"T1","PG":"T2""#),
+    )?);
+    out.push(dev(
+        "unreadable-field-is-not-inherited",
+        "the second reading writes ST as null: it says something, and not what the first said",
+        payload_with(
+            "",
+            &format!(
+                r#"{},{{"TM":"{END_TM}","TX":"E","RV":129.500,"ST":null}}"#,
+                reading_json("")
+            ),
+        ),
     )?);
     out.push(dev(
         "non-canonical-number",

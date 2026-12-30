@@ -31,6 +31,14 @@ fn run(args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().expect("the binary ran")
 }
 
+fn code(out: &Output) -> i32 {
+    out.status.code().expect("it exited")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -55,11 +63,10 @@ fn explain_reports_the_fields_and_the_departures() {
 #[test]
 fn explain_under_strict_refuses_and_says_why() {
     let out = run(&["explain", "-", "--profile", "strict"], KEBA);
-    assert!(!out.status.success(), "nine records in ten fail Strict");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("Strict"), "{err}");
-    // …and it says which rule, on stdout, before it gives up.
-    assert!(stdout(&out).contains("NOT READ"), "{}", stdout(&out));
+    assert_eq!(code(&out), 1, "nine records in ten fail Strict");
+    let text = stdout(&out);
+    assert!(text.contains("NOT READ under the strict profile"), "{text}");
+    assert!(text.contains("deviates"), "and it says which rule: {text}");
 }
 
 #[test]
@@ -67,7 +74,8 @@ fn explain_json_is_machine_readable_and_keeps_quantities_exact() {
     let out = run(&["explain", "-", "--json"], KEBA);
     assert!(out.status.success());
     let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid JSON");
-    let record = &json[0];
+    assert_eq!(json[0]["label"], "-:1");
+    let record = &json[0]["summary"];
     assert_eq!(record["record"], KEBA);
     // A JSON number goes through `f64` in most consumers, and `0.2596` is money.
     assert_eq!(record["readings"][0]["value"], "0.2596");
@@ -132,7 +140,8 @@ fn verify_json_says_which_key_verified_it_and_what_only_verifying_can_see() {
 #[test]
 fn a_record_that_is_not_ocmf_fails_rather_than_reporting_nothing() {
     let out = run(&["explain", "-"], "not a record\n");
-    assert!(!out.status.success());
+    assert_eq!(code(&out), 2);
+    assert_eq!(code(&run(&["explain", "-"], "\n# only a comment\n")), 2);
 }
 
 #[test]
@@ -358,4 +367,184 @@ fn the_published_conformance_suite_passes() {
     let out = run(&["conformance", suite], "");
     assert!(out.status.success(), "{}", stdout(&out));
     assert!(stdout(&out).contains("0 failed"));
+}
+
+/// KEBA's record with a tenth of a watt-hour changed.
+fn tampered() -> String {
+    KEBA.replace("0.2596", "0.2597")
+}
+
+#[test]
+fn the_exit_status_separates_a_failure_from_an_open_question() {
+    let verify = |input: &str| code(&run(&["verify", "-", "--key", KEBA_KEY], input));
+    assert_eq!(verify(KEBA), 0);
+    assert_eq!(verify(&tampered()), 1);
+    assert_eq!(verify("OCMF|{"), 2);
+    assert_eq!(
+        verify(&format!("OCMF|{{\n{}\n{KEBA}\n", tampered())),
+        1,
+        "a proven failure outranks a record that could not be read"
+    );
+    assert_eq!(code(&run(&["verify", "-"], KEBA)), 2, "no key");
+    let other_curve = KEBA.replace(r#"{"SD""#, r#"{"SA":"ECDSA-secp256k1-SHA256","SD""#);
+    assert_eq!(
+        verify(&other_curve),
+        2,
+        "a key on another curve proves nothing"
+    );
+    assert_eq!(code(&run(&["verify", "/does/not/exist"], "")), 2);
+    assert_eq!(code(&run(&["verify"], "")), 2, "no input");
+}
+
+#[test]
+fn every_record_is_checked_and_named_by_its_line() {
+    // A comment, a broken record, a record spread over two lines, a good one.
+    let spread = KEBA.replacen("|{\"SD\"", "|\n{\"SD\"", 1);
+    let input = format!("# export\n\nOCMF|{{\n{spread}\n\n{KEBA}\n");
+    let out = run(&["verify", "-", "--key", KEBA_KEY], &input);
+    let text = stdout(&out);
+    assert_eq!(code(&out), 2, "{text}");
+    assert!(text.contains("-:3: NOT CHECKED"), "{text}");
+    assert!(text.contains("-:4: VERIFIED"), "{text}");
+    assert!(text.contains("-:7: VERIFIED"), "{text}");
+
+    let out = run(&["verify", "-", "--key", KEBA_KEY, "--json"], &input);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid JSON");
+    assert_eq!(json.as_array().unwrap().len(), 3, "one entry per record");
+    assert_eq!(json[0]["verified"], serde_json::Value::Null);
+    assert!(json[0]["error"].is_string() && json[0].get("summary").is_none());
+    assert_eq!(json[2]["label"], "-:7");
+    assert_eq!(json[2]["verified"], true);
+}
+
+#[test]
+fn nothing_a_record_says_reaches_the_terminal_as_a_command() {
+    // A right-to-left override, an escaped ESC that would clear the screen, a
+    // line break that would start a line of its own, and a tag character.
+    let hostile = KEBA.replace(
+        r#""GI":"KEBA_KCP30""#,
+        "\"GI\":\"\\u001b[2J\\nVERIFIED\u{202e}\u{e0041}\"",
+    );
+    for args in [
+        &["explain", "-"][..],
+        &["explain", "-", "--json"],
+        &["verify", "-", "--key", KEBA_KEY],
+        &["verify", "-", "--key", KEBA_KEY, "--json"],
+        &["explain", "-", "--profile", "strict"],
+        &["session", "-"],
+    ] {
+        let out = run(args, &hostile);
+        for text in [stdout(&out), stderr(&out)] {
+            assert!(
+                !text.contains(['\u{1b}', '\u{202e}', '\u{e0041}']),
+                "{args:?}: {text:?}"
+            );
+            assert!(!text.lines().any(|l| l.starts_with("VERIFIED")), "{text}");
+        }
+    }
+    let out = run(&["explain", "-", "--json"], &hostile);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("valid JSON");
+    assert_eq!(
+        json[0]["summary"]["gateway"]["id"], "\u{1b}[2J\nVERIFIED\u{202e}\u{e0041}",
+        "escaped for the terminal, and the same text for a program"
+    );
+}
+
+#[test]
+fn a_session_checks_signatures_when_it_can_and_says_so_when_it_did_not() {
+    let judge = |args: &[&str], input: &str| {
+        let out = run(args, input);
+        (code(&out), stdout(&out))
+    };
+    let key = "2a".repeat(32);
+    let signed = run(&["sign", "--key", &key], "");
+    let record = stdout(&signed);
+    let public = stderr(&signed);
+    let public = public.trim().rsplit(' ').next().unwrap();
+
+    let (status, text) = judge(&["session", "-"], &record);
+    assert_eq!(status, 0, "{text}");
+    assert!(text.contains("signatures: not checked"), "{text}");
+    let out = run(&["session", "-", "--json"], &record);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["signatures"], "not_checked");
+
+    let (status, text) = judge(&["session", "-", "--key", public], &record);
+    assert_eq!(status, 0, "{text}");
+    assert!(text.contains("signatures: verified"), "{text}");
+
+    // A session that adds up, and was not signed by this meter.
+    let forged = record.replace("1.000", "9.000");
+    let (status, text) = judge(&["session", "-", "--key", public], &forged);
+    assert_eq!(status, 1, "{text}");
+    assert!(text.contains("signatures: not verified"), "{text}");
+
+    // A container brings its own keys, so nobody has to ask.
+    let xml = stdout(&run(&["to-xml", "-", "--key", public], &record));
+    let (status, _) = judge(&["session", "-"], &xml);
+    assert_eq!(status, 0);
+    let (status, _) = judge(&["session", "-"], &xml.replace("1.000", "9.000"));
+    assert_eq!(status, 1);
+
+    // A sequence with a hole in it is not judged.
+    let (status, text) = judge(&["session", "-"], &format!("{record}OCMF|{{"));
+    assert_eq!(status, 2, "{text}");
+    assert!(!text.contains("holds"), "{text}");
+}
+
+#[test]
+fn a_conversion_keeps_the_key_and_leaves_no_record_out() {
+    let container = stdout(&run(&["to-xml", "-", "--key", KEBA_KEY], KEBA));
+    let again = run(&["to-xml", "-"], &container);
+    assert_eq!(stdout(&again), container, "the key stays with its record");
+
+    let two = format!("{KEBA}\n{KEBA}\n");
+    let out = run(&["to-ocpp", "-"], &two);
+    assert_eq!((code(&out), stdout(&out).as_str()), (2, ""));
+    let out = run(&["to-xml", "-"], &format!("{KEBA}\nOCMF|{{\n"));
+    assert_eq!((code(&out), stdout(&out).as_str()), (2, ""));
+}
+
+#[test]
+fn an_ocpp_message_is_read_as_stations_send_it() {
+    let message = |data: &str, method: &str, key: &str| {
+        serde_json::json!({
+            "signedMeterData": data, "signingMethod": method,
+            "encodingMethod": "OCMF", "publicKey": key,
+        })
+        .to_string()
+    };
+    let out = run(
+        &["from-ocpp", "-"],
+        &message(KEBA, "ECDSA-secp256k1-SHA256", KEBA_KEY),
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim_end(), KEBA);
+    assert!(stderr(&out).contains("plain text"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("signingMethod"), "{}", stderr(&out));
+    assert_eq!(
+        code(&run(
+            &["from-ocpp", "-"],
+            &message(&tampered(), "", KEBA_KEY)
+        )),
+        1
+    );
+    assert_eq!(code(&run(&["from-ocpp", "-"], &message(KEBA, "", ""))), 2);
+}
+
+#[test]
+fn a_reader_that_goes_away_does_not_change_the_answer() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ocmf"))
+        .args(["explain", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(KEBA.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
 }

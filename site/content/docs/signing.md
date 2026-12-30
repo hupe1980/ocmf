@@ -1,7 +1,10 @@
 +++
 title = "Signing"
-description = "Build and sign OCMF records in Rust: RFC 6979 deterministic ECDSA, an HSM seam, derived format versions, and a builder that refuses to emit what it cannot read back."
+description = "Build and sign OCMF records in Rust: deterministic ECDSA (RFC 6979), HSM support, and a builder that checks every record before returning it."
 weight = 6
+
+[extra]
+seo_title = "How to sign OCMF records in Rust"
 +++
 
 ## Build and sign
@@ -76,7 +79,10 @@ anything is signed and refuses, with a `BuildError`, every input that would be a
 - `|` in any field — the specification forbids it in a section;
 - a missing `PG`, a `PG` in a context letter the table does not define, an empty
   `RD`, or a missing `MS`;
-- more than one begin or end marker;
+- two readings of one register that mark the begin, or the end. A field left out
+  counts as unchanged from the reading before, as a reader will take it: a second
+  reading without a `TX` after a begin is another begin, so write
+  `TransactionMarker::Charging` for one in between;
 - a transaction record with no `IS`, `IF` or `IT`, which the specification marks
   `1..1` wherever there is a transaction reference;
 - an `ID` that does not match the format its `IT` states, or a `CI` that does not

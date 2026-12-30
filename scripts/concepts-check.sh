@@ -18,7 +18,7 @@ for d in specs/[0-9][0-9][0-9]-*/; do
     [ -d "$d" ] || continue; s=$(basename "$d")
     printf '%s\n' "$named" | grep -qx "$s" || { echo "✗ specs/$s is named by no roadmap item" >&2; fail=1; }
 done
-leaks=$(grep -rnE '(^|[^A-Za-z0-9_-])(concepts/|specs/|\.specify/)' README.md site/content ocmf/src ocmf/tests ocmf/examples ocmf/benches ocmf/Cargo.toml ocmf-cli conformance fuzz/fuzz_targets fuzz/README.md 2>/dev/null || true)
+leaks=$(grep -rnE '(^|[^A-Za-z0-9_-])(concepts/|specs/|\.specify/)' README.md site/content ocmf/src ocmf/tests ocmf/examples ocmf/benches ocmf/Cargo.toml SECURITY.md CHANGELOG.md conformance fuzz/fuzz_targets fuzz/README.md 2>/dev/null || true)
 [ -z "$leaks" ] || { echo "✗ the published tree cites a path its reader does not have:" >&2; echo "$leaks" | sed 's/^/  /' >&2; fail=1; }
 [ "$fail" -eq 0 ] || exit 1
 echo "✓ $items roadmap items, each with its specification; no published path into concepts/, specs/ or .specify/"

@@ -1,38 +1,17 @@
-//! `RD`: readings, and the carry-forward rule that voids half their
-//! cardinalities.
+//! `RD`: readings, and the carry-forward rule.
 //!
 //! > "For the readings, fields that have an identical value to the previous
 //! > reading are omitted. However, this only applies within a signed record."
 //! > `[OCMF Tab. 7 preamble]`
 //!
-//! The rule is stated over *fields*, with `RI` and `TX` as examples rather than
-//! as the list, so `TM`, `RU`, `RT`, `EF` and `ST` carry on exactly the same
-//! footing. This is not a corner case: **205 of 705 readings in the reference
-//! corpus have no `TM` at all**, because LEM's DCBM writes one fully-specified
-//! reading and then a second, for a different register, carrying only what
-//! changed.
-//!
-//! # Two fields that deliberately do not carry
-//!
-//! `RV` and `CL` are values, and the specification gives a *second* meaning to
-//! their absence: "The fields `RV`, `RI`, `RU` and `RT` can be omitted if only
-//! the occurrence of an error condition (event) of the meter is to be
-//! indicated". An omitted `RV` is therefore ambiguous — same value as before,
-//! or no value at all — and only one of the two readings can invent money. So
-//! they are left absent, and a caller sees `None`.
-//!
-//! `RI` and `RU` are carried, and carried *together*: "The fields `RI` and `RU`
-//! form a group. Fields of a group are either all present together or omitted
-//! together."
-//!
-//! # `EF` is the field that decides money
-//!
-//! An omitted `EF` on a later reading means *unchanged*. A record whose first
-//! reading is flagged `E` and whose second omits the field is a record whose
-//! second reading is **still flagged**. Reading the omission as "no error"
-//! clears a fault the station signed, and that error only ever runs towards
-//! billing a kilowatt-hour the meter disowned. On the first reading there is no
-//! previous value, so an omitted `EF` genuinely means no flags.
+//! - `TM`, `TX`, `RT`, `EF` and `ST` carry forward. An omitted `EF` means
+//!   *unchanged*: a fault stays flagged until a reading clears it.
+//! - `RI` and `RU` carry together or not at all; the table calls them a group.
+//! - `RV` and `CL` never carry. An absent `RV` may mean "same value" or "no
+//!   value, only an error", so it stays `None`.
+//! - A field that is present and unreadable, or written twice, was not omitted.
+//!   Nothing carries into it, [`Reading::doubtful`] names it, and the reading is
+//!   not billable.
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
@@ -99,8 +78,44 @@ impl Explicit {
             .map(|(_, name)| name)
     }
 
+    /// Whether no flag is set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
     const fn with(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Which of the table's keys `obj` writes, and which it writes twice.
+    fn written(obj: &Object<'_>) -> (Self, Self) {
+        let (mut once, mut again) = (Self::default(), Self::default());
+        for (key, _) in &obj.members {
+            // One `match` a key: this runs for every field of every reading, and
+            // walking `ALL` here cost a third of the parse.
+            let flag = match &*key.decode() {
+                "TM" => Self::TIME,
+                "TX" => Self::TRANSACTION,
+                "RV" => Self::VALUE,
+                "RI" => Self::OBIS,
+                "RU" => Self::UNIT,
+                "RT" => Self::CURRENT_TYPE,
+                "CL" => Self::CUMULATED_LOSS,
+                "EF" => Self::ERROR_FLAGS,
+                "ST" => Self::STATE,
+                _ => continue,
+            };
+            if once.has(flag) {
+                again = again.with(flag);
+            }
+            once = once.with(flag);
+        }
+        (once, again)
     }
 }
 
@@ -120,6 +135,7 @@ pub struct Reading<'a> {
     error_flags: ErrorFlags<'a>,
     state: Option<MeterState>,
     explicit: Explicit,
+    doubtful: Explicit,
     object: Object<'a>,
 }
 
@@ -180,10 +196,22 @@ impl<'a> Reading<'a> {
         self.state
     }
 
-    /// Which fields this reading wrote rather than inherited.
+    /// Which fields this reading wrote rather than inherited, readable or not.
     #[must_use]
     pub const fn explicit(&self) -> Explicit {
         self.explicit
+    }
+
+    /// Which fields were written and cannot be relied on: their value was
+    /// unreadable, or the key appeared more than once.
+    ///
+    /// An unreadable field is absent from the accessors above; it never shows
+    /// the previous reading's value. Doubt carries forward with the field: a
+    /// reading that omits `ST` after one whose `ST` was unreadable has not said
+    /// that the meter is fine.
+    #[must_use]
+    pub const fn doubtful(&self) -> Explicit {
+        self.doubtful
     }
 
     /// The reading's own JSON, for reproduction and vendor extensions.
@@ -193,7 +221,8 @@ impl<'a> Reading<'a> {
     }
 
     /// Whether this reading may contribute to a bill: the meter was good, no
-    /// error flag is set, and there is a value in an energy unit.
+    /// error flag is set, there is a value in an energy unit, and no field is
+    /// [doubtful](Self::doubtful).
     ///
     /// This is a *necessary* condition, never a sufficient one — whether the
     /// session may be billed is a question for the chain, the key registry and
@@ -202,6 +231,7 @@ impl<'a> Reading<'a> {
     pub fn is_billable(&self) -> bool {
         self.state.is_some_and(MeterState::is_ok)
             && !self.error_flags.any()
+            && self.doubtful.is_empty()
             && self.value.is_some()
             && self.unit.is_some_and(|u| u.is_energy())
     }
@@ -232,7 +262,7 @@ fn report_undefined(
 
 /// Reads a reading field the tables type as a scalar.
 ///
-/// The same leniency the payload's top level applies `[D35]`: a number or a
+/// The same leniency the payload's top level applies: a number or a
 /// boolean where a string belongs is read as the literal text it was written
 /// with and reported; a structure has no text to take, so the field is dropped
 /// and reported. Neither costs the record.
@@ -316,11 +346,10 @@ pub(crate) fn parse_readings<'a>(
                 continue;
             }
         };
-        let mut explicit = Explicit::default();
+        let (explicit, repeated) = Explicit::written(&obj);
 
         let mut time = None;
         if let Some((decoded, _, at)) = scalar(&obj, "TM", index, dev) {
-            explicit = explicit.with(Explicit::TIME);
             let loc = Location::reading(at, index, "TM");
             time = OcmfTime::parse(&decoded, &loc, dev);
             if time.is_none() {
@@ -333,7 +362,6 @@ pub(crate) fn parse_readings<'a>(
         }
 
         let transaction = scalar(&obj, "TX", index, dev).map(|(decoded, _, at)| {
-            explicit = explicit.with(Explicit::TRANSACTION);
             let marker = TransactionMarker::parse(&decoded);
             report_undefined(marker.is_defined(), "TX", at, index, &decoded, dev);
             marker
@@ -347,13 +375,11 @@ pub(crate) fn parse_readings<'a>(
                     Location::reading(v.span().start, index, "RV"),
                 ));
             }
-            explicit = explicit.with(Explicit::VALUE);
             value = number(&obj, "RV", index, dev);
         }
 
         let mut obis = None;
         if let Some((decoded, _, at)) = scalar(&obj, "RI", index, dev) {
-            explicit = explicit.with(Explicit::OBIS);
             let loc = Location::reading(at, index, "RI");
             let text = decoded.clone();
             obis = ObisCode::parse_cow(decoded);
@@ -376,30 +402,22 @@ pub(crate) fn parse_readings<'a>(
         // `"kWh"`, and reading it as an unknown unit would make a lawful
         // reading silently unbillable.
         let unit = scalar(&obj, "RU", index, dev).map(|(decoded, raw, at)| {
-            explicit = explicit.with(Explicit::UNIT);
             let unit = Unit::from_parts(&decoded, raw);
             report_undefined(unit.is_defined(), "RU", at, index, &decoded, dev);
             unit
         });
 
         let current_type = scalar(&obj, "RT", index, dev).map(|(decoded, raw, at)| {
-            explicit = explicit.with(Explicit::CURRENT_TYPE);
             let current = CurrentType::from_parts(&decoded, raw);
             report_undefined(current.is_defined(), "RT", at, index, &decoded, dev);
             current
         });
 
-        let cumulated_loss = if obj.contains("CL") {
-            explicit = explicit.with(Explicit::CUMULATED_LOSS);
-            number(&obj, "CL", index, dev)
-        } else {
-            None
-        };
+        let cumulated_loss = number(&obj, "CL", index, dev);
 
         let error_flags = match scalar(&obj, "EF", index, dev) {
             Some((decoded, _, at)) => {
-                explicit = explicit.with(Explicit::ERROR_FLAGS);
-                // The *decoded* value, like every other closed table: `"E"`
+                // The *decoded* value, like every other closed table: `"\u0045"`
                 // is a lawful spelling of `"E"`, and a reader that compared the
                 // source bytes would report the station's own energy fault as an
                 // unknown flag character.
@@ -418,7 +436,6 @@ pub(crate) fn parse_readings<'a>(
         };
 
         let state = scalar(&obj, "ST", index, dev).map(|(decoded, _, at)| {
-            explicit = explicit.with(Explicit::STATE);
             let state = MeterState::parse(&decoded);
             report_undefined(state.is_defined(), "ST", at, index, &decoded, dev);
             state
@@ -436,31 +453,64 @@ pub(crate) fn parse_readings<'a>(
             ));
         }
 
+        // ── Carry-forward: for what was omitted, and only for that ─────────
         let previous = out.last();
-        let mut carried = |present: bool, field: &str| {
-            if !present && previous.is_some() {
-                dev.push(Deviation::new(
-                    DeviationKind::CarriedForwardMandatoryField,
-                    Location::reading(obj.span().start, index, field),
-                ));
-            }
-        };
-        carried(time.is_some(), "TM");
-        carried(unit.is_some() || obis.is_some(), "RU");
-        carried(state.is_some(), "ST");
-
+        let inherits = |field: Explicit| previous.filter(|_| !explicit.has(field));
         // `RI` and `RU` are a group: carried together or not at all.
-        let (obis, unit) = match (obis, unit) {
-            (None, None) => previous.map_or((None, None), |p| (p.obis.clone(), p.unit)),
-            pair => pair,
+        let group = Explicit::OBIS.with(Explicit::UNIT);
+        let group_omitted = !explicit.has(Explicit::OBIS) && !explicit.has(Explicit::UNIT);
+        if previous.is_some() {
+            for (omitted, field) in [
+                (!explicit.has(Explicit::TIME), "TM"),
+                (group_omitted, "RU"),
+                (!explicit.has(Explicit::STATE), "ST"),
+            ] {
+                if omitted {
+                    dev.push(Deviation::new(
+                        DeviationKind::CarriedForwardMandatoryField,
+                        Location::reading(obj.span().start, index, field),
+                    ));
+                }
+            }
+        }
+        let (obis, unit) = match previous {
+            Some(p) if group_omitted => (p.obis.clone(), p.unit),
+            _ => (obis, unit),
         };
+
+        let mut doubtful = repeated;
+        for (field, readable) in [
+            (Explicit::TIME, time.is_some()),
+            (Explicit::TRANSACTION, transaction.is_some()),
+            (Explicit::VALUE, value.is_some()),
+            (Explicit::OBIS, obis.is_some()),
+            (Explicit::UNIT, unit.is_some()),
+            (Explicit::CURRENT_TYPE, current_type.is_some()),
+            (Explicit::CUMULATED_LOSS, cumulated_loss.is_some()),
+            (Explicit::ERROR_FLAGS, error_flags.is_some()),
+            (Explicit::STATE, state.is_some()),
+        ] {
+            if explicit.has(field) && !readable {
+                doubtful = doubtful.with(field);
+            }
+        }
+        if let Some(p) = previous {
+            // `RV` and `CL` do not carry, so neither does doubt about them.
+            let mut kept = explicit
+                .with(Explicit::VALUE)
+                .with(Explicit::CUMULATED_LOSS);
+            if !group_omitted {
+                kept = kept.with(group);
+            }
+            doubtful = doubtful.with(p.doubtful.without(kept));
+        }
 
         // …and after resolution, the fields `[OCMF Tab. 7]` marks `1..1` must
         // actually have a value. Carry-forward makes them optional *on the
         // wire*, not optional in the record: a first reading with no `TM` has
         // nothing to inherit and nothing to report a time from.
-        let resolved_time = time.or_else(|| previous.and_then(|p| p.time));
-        let resolved_state = state.or_else(|| previous.and_then(|p| p.state));
+        let resolved_time = time.or_else(|| inherits(Explicit::TIME)?.time);
+        let resolved_state = state.or_else(|| inherits(Explicit::STATE)?.state);
         let mut missing = |field: &str| {
             dev.push(Deviation::new(
                 DeviationKind::MandatoryReadingFieldMissing,
@@ -482,17 +532,18 @@ pub(crate) fn parse_readings<'a>(
 
         out.push(Reading {
             time: resolved_time,
-            transaction: transaction.or_else(|| previous.and_then(|p| p.transaction)),
+            transaction: transaction.or_else(|| inherits(Explicit::TRANSACTION)?.transaction),
             value,
             obis,
             unit,
-            current_type: current_type.or_else(|| previous.and_then(|p| p.current_type)),
+            current_type: current_type.or_else(|| inherits(Explicit::CURRENT_TYPE)?.current_type),
             cumulated_loss,
             error_flags: error_flags
-                .or_else(|| previous.map(|p| p.error_flags.clone()))
+                .or_else(|| Some(inherits(Explicit::ERROR_FLAGS)?.error_flags.clone()))
                 .unwrap_or_default(),
             state: resolved_state,
             explicit,
+            doubtful,
             object: obj,
         });
     }
@@ -564,6 +615,80 @@ mod tests {
         assert!(!r[1].is_billable());
     }
 
+    /// A complete, healthy reading; `{}` in the tests below follows it.
+    const GOOD: &str = r#"{"TM":"2024-03-01T08:00:00,000+0100 S","TX":"B","RV":1,"RI":"1-0:1.8.0","RU":"kWh","RT":"DC","EF":"","ST":"G"}"#;
+
+    #[test]
+    fn a_field_nobody_can_read_does_not_show_the_previous_value() {
+        for (field, written) in [
+            ("TM", r#""TM":"yesterday""#),
+            ("TM", r#""TM":null"#),
+            ("TX", r#""TX":["E"]"#),
+            ("RV", r#""RV":null"#),
+            ("RI", r#""RI":"no code""#),
+            ("RU", r#""RU":{}"#),
+            ("RT", r#""RT":null"#),
+            ("CL", r#""CL":"much""#),
+            ("EF", r#""EF":["E"]"#),
+            ("ST", r#""ST":null"#),
+        ] {
+            let base = if field == "RV" { "" } else { r#""RV":2,"# };
+            let src = alloc::format!(r#"[{GOOD},{{{base}{written}}},{{"RV":3}}]"#);
+            let (r, _) = readings(&src);
+            let named: Vec<_> = r[1].doubtful().fields().collect();
+            assert_eq!(named, [field], "{written}");
+            assert!(!r[1].is_billable(), "{written}");
+            assert!(r[1].explicit().has(r[1].doubtful()), "it was written");
+            let shown = match field {
+                "TM" => r[1].time().is_some(),
+                "TX" => r[1].transaction().is_some(),
+                "RV" => r[1].value().is_some(),
+                "RI" => r[1].obis().is_some(),
+                "RU" => r[1].unit().is_some(),
+                "RT" => r[1].current_type().is_some(),
+                "CL" => r[1].cumulated_loss().is_some(),
+                "ST" => r[1].state().is_some(),
+                _ => false,
+            };
+            assert!(!shown, "{written} must not show the value before it");
+            // The third reading omits the field, so it inherits the doubt. The
+            // two value fields do not carry, and neither does doubt about them.
+            let carries = !matches!(field, "RV" | "CL");
+            assert_eq!(!r[2].doubtful().is_empty(), carries, "{written}");
+        }
+    }
+
+    #[test]
+    fn writing_the_field_again_ends_the_doubt() {
+        let src = alloc::format!(r#"[{GOOD},{{"RV":2,"ST":null}},{{"RV":3,"ST":"G"}}]"#);
+        let (r, _) = readings(&src);
+        assert!(!r[1].is_billable());
+        assert!(r[2].is_billable());
+    }
+
+    #[test]
+    fn a_field_written_twice_is_two_statements_and_not_billable() {
+        let twice = GOOD.replace(r#""RV":1"#, r#""RV":1,"RV":100"#);
+        let src = alloc::format!("[{twice}]");
+        let (r, dev) = readings(&src);
+        assert_eq!(r[0].value().unwrap().as_str(), "100", "the last, as Gson");
+        assert_eq!(r[0].doubtful().fields().collect::<Vec<_>>(), ["RV"]);
+        assert!(!r[0].is_billable());
+        assert!(dev.iter().any(|d| d.kind == DeviationKind::DuplicateKey));
+
+        let reading = GOOD.replace("1-0:1.8.0", "01-00:B1.08.00*FF");
+        let twice = reading.replace(r#""RV":1"#, r#""RV":1,"RV":100"#);
+        let strict = |reading: &str| {
+            let text = alloc::format!(
+                r#"OCMF|{{"FV":"1.0","PG":"T1","MS":"M-1","IS":false,"IL":"NONE","IF":[],"IT":"NONE","ID":"","RD":[{reading}]}}|{{"SD":"00"}}"#
+            );
+            crate::Record::parse_with(&text, crate::Profile::Strict, &crate::Limits::default())
+                .map(|_| ())
+        };
+        strict(&reading).unwrap();
+        assert!(strict(&twice).is_err(), "the strict profile refuses it");
+    }
+
     #[test]
     fn a_mandatory_field_with_nothing_to_carry_from_is_reported() {
         // Carry-forward makes `TM` and `ST` optional *on the wire*, not
@@ -625,7 +750,7 @@ mod tests {
         // carry an unknown unit — and an unknown unit is not energy, so a
         // lawful reading would quietly stop being billable.
         let (r, _) = readings(
-            r#"[{"TM":"2024-03-01T08:00:00,000+0100 S","TX":"B","RV":1,"RI":"1-b:1.8.0","RU":"kWh","RT":"DC","EF":"","ST":"G"}]"#,
+            r#"[{"TM":"2024-03-01T08:00:00,000+0100 S","TX":"B","RV":1,"RI":"1-b:1.8.0","RU":"\u006bWh","RT":"\u0044C","EF":"","ST":"G"}]"#,
         );
         assert_eq!(r[0].unit(), Some(Unit::KWh));
         assert_eq!(r[0].current_type(), Some(CurrentType::Dc));

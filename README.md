@@ -6,13 +6,13 @@
 
 **[Documentation](https://hupe1980.github.io/ocmf) · [API reference](https://docs.rs/ocmf) · [Conformance suite](conformance/)**
 
-**The Open Charge Metering Format, read without disturbing the bytes its
-signature covers.**
+**Read, verify and sign Open Charge Metering Format (OCMF) records: a Rust
+library and a command-line tool.**
 
 OCMF is the signed record a certified meter in an EV charging station emits, so
 that a driver can check later that the kilowatt-hours on the invoice are the ones
-the meter measured — the working answer to German calibration law (Mess- und
-Eichrecht) for e-mobility. One record is one line:
+the meter measured. German calibration law (Mess- und Eichrecht) requires that
+check. One record is one line:
 
 ```text
 OCMF|{…payload JSON…}|{…signature JSON…}
@@ -37,7 +37,8 @@ $ brew install hupe1980/tap/ocmf
 ```
 
 Or take a binary from any [release](https://github.com/hupe1980/ocmf/releases),
-or `cargo install ocmf-cli` (needs the OpenSSL development headers).
+or build it: `cargo install ocmf --features cli` checks six curves in pure Rust,
+`--features cli,backend-openssl` all seven.
 
 ## Quick start
 
@@ -60,42 +61,55 @@ for d in verified.deviations() {
 ```console
 $ ocmf explain record.ocmf                     # fields and deviations
 $ ocmf verify container.xml                    # key taken from the container
-$ ocmf session start.ocmf end.ocmf --json      # the check-component rules
+$ ocmf session start.ocmf end.ocmf --key @key.pem   # the check-component rules
 $ ocmf sign --key @test.hex --begin 0 --end 29.5
 $ ocmf to-xml start.ocmf end.ocmf --key @key.hex > transparency.xml
 ```
 
+The tool exits 0 when every check passed, 1 when one failed, and 2 when something
+could not be checked.
+
+## Status
+
+In use, and before 1.0: a minor release may change the API, as the
+[changelog](CHANGELOG.md) states.
+
+**Proven**, by tests that run on every change:
+
+- All 256 records of the S.A.F.E. reference corpus parse and print back byte for
+  byte, and all 251 that have a verdict from OpenSSL get the same one here.
+- Every table value, kind of deviation and algorithm has a case in the
+  [conformance suite](conformance/).
+
+**Not proven:**
+
+- No third party has audited this crate, and no notified body has assessed it.
+- The fiscal pagination context `F` has only seen generated records, and some
+  curves only two real ones.
+- Agreement with the Transparenzsoftware comes from its source and its test
+  records, not from running both side by side.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Why this crate
 
-- **The signed bytes are never rebuilt.** The signature covers the payload
-  exactly as written, so `Record::signed_bytes()` is a slice of the input and
-  `record.to_string() == text`. Sections are found by scanning the JSON, so a `|`
-  inside a tariff text cannot truncate a record.
-- **It reads what meters actually emit.** 229 of the 256 records in the S.A.F.E.
-  reference corpus omit a mandatory field. Every record shaped `OCMF|{…}|{…}`
-  parses; each departure from the specification is a typed `Deviation` naming
-  the value and the table it breaks, and a `Profile` (`Strict`, `Reference`,
-  `Interop`) decides what is refused.
-- **All seven `[OCMF Tab. 22]` algorithms.** Six in pure Rust, brainpool
-  included; secp192k1 through OpenSSL. A curve the build lacks is
-  `Unsupported`, a broken key is `KeyNotOnCurve`, and only `NotVerified` means
-  the record is not authentic.
-- **Checked against outside oracles.** All 251 corpus records with a verdict
-  agree with OpenSSL; the brainpool backends are tested against each other on
-  tampered input.
-- **Signs records the official tool accepts.** RFC 6979, low-`s`, `FV` derived
-  from the fields used, and every record re-parsed under `Profile::Strict` and
-  re-verified before it is returned. `ExternalSigner` hands a 32-byte digest to
+- **The signed bytes are never rebuilt.** `Record::signed_bytes()` is a slice of
+  the input and `record.to_string() == text`. A `|` inside a tariff text does not
+  cut the record short.
+- **It reads what meters emit.** Most real records omit a mandatory field. Each
+  departure is a typed `Deviation` naming the value and the table it breaks, and a
+  `Profile` (`Strict`, `Reference`, `Interop`) decides what is refused.
+- **All seven algorithms** of `[OCMF Tab. 22]`: six in pure Rust, secp192k1
+  through OpenSSL. "Cannot check" is never reported as "not authentic".
+- **Sessions.** Pagination, begin and end, source, clock and error states. A total
+  is given only where the records allow exactly one answer.
+- **Signing.** RFC 6979, low-`s`, and every record read back under
+  `Profile::Strict` and verified before it is returned. `ExternalSigner` connects
   an HSM.
-- **Both transports.** OCPP `SignedMeterValueType` (including the OCA
-  `oca:base16:asn1:` public key) and the S.A.F.E. transparency XML, grouped the
-  way the Transparenzsoftware demands.
-- **A published conformance suite.** [163 cases](conformance/) with stated
-  outcomes, for any implementation in any language.
-- **Runs where the meter is, and where the driver is.** `#![no_std]` + `alloc`,
-  `#![forbid(unsafe_code)]`, no I/O, no clock, no randomness; builds for
-  `thumbv7em-none-eabihf` and `wasm32-unknown-unknown`. Two non-optional
-  dependencies. Money is never a float.
+- **Both transports.** OCPP `SignedMeterValueType` and the S.A.F.E. transparency
+  XML.
+- **Small.** `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, two mandatory
+  dependencies, no I/O, clock or randomness. Money is never a float.
 
 ## Features
 
@@ -104,20 +118,21 @@ $ ocmf to-xml start.ocmf end.ocmf --key @key.hex > transparency.xml
 | `std`, `verify`, `sign`, `session`, `curve-p256` | the defaults |
 | `alloc` | the crate itself; enough for `no_std` |
 | `curve-p384`, `curve-k256`, `curve-bp256`, `curve-bp384` | one pure-Rust curve each, verify and sign |
-| `curve-p192` | secp192r1, verify only — the one feature that compiles a pre-release crate |
+| `curve-p192` | secp192r1, verify only; compiles a pre-release of `p192`, which has no stable one |
 | `curves-pure` | all six pure-Rust curves |
-| `backend-openssl` | all seven algorithms against the system OpenSSL — the only way to check secp192k1 |
+| `backend-openssl` | all seven algorithms against the system OpenSSL — needed for secp192k1 |
 | `vendored-openssl` | the same, statically linked |
 | `ocpp`, `xml` | the two transports |
 | `serde` | `Serialize` on reports; quantities as exact text, never JSON numbers |
-| `full` | everything except the OpenSSL backend |
+| `full` | the whole library except the OpenSSL backend |
+| `cli` | the `ocmf` command-line tool; never part of a library build |
 
 MSRV 1.88. Details in the [feature guide](https://hupe1980.github.io/ocmf/docs/feature-flags/).
 
 ## Compared with the reference verifier
 
-The S.A.F.E. Transparenzsoftware is the legally recognised verifier; its source
-(`def928b`) was read to build this crate.
+The S.A.F.E. Transparenzsoftware is the verifier drivers are pointed to. Compared
+with its source at `def928b`:
 
 | | ocmf | Transparenzsoftware |
 |---|---|---|
@@ -125,7 +140,7 @@ The S.A.F.E. Transparenzsoftware is the legally recognised verifier; its source
 | Bare `r‖s` signature, bare `X‖Y` key | **read** | refused |
 | `RV` | **exact decimal** | Java `double` |
 | `FV: "1.4"` | **read** | refused |
-| Escaped table values (`kWh`) | **read** | unknown unit |
+| Escaped table values (`\u006bWh`) | **read** | unknown unit |
 | Deviation reporting | **yes** | no |
 | Signing, conformance suite, `no_std` | **yes** | no |
 

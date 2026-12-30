@@ -1,6 +1,6 @@
 +++
 title = "Documentation"
-description = "How to read, verify, sign and transport OCMF records with the ocmf crate — from a first parse to a full transparency container."
+description = "Guides and reference for the ocmf crate and command-line tool: read, verify, sign and transport OCMF records."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
@@ -20,6 +20,16 @@ OCMF|{…payload JSON…}|{…signature JSON…}
 deployed meters actually emit, says exactly how they depart from the
 specification, verifies them against every algorithm the specification defines,
 and builds and signs new ones the same way.
+
+## Status
+
+In use, and before 1.0: a minor release may change the API. No third party has
+audited the crate and no notified body has assessed it. The
+[README](https://github.com/hupe1980/ocmf#status) lists what the tests prove and
+what they do not; [SECURITY.md](https://github.com/hupe1980/ocmf/blob/main/SECURITY.md)
+says what counts as a vulnerability and how to report one.
+
+## Where to start
 
 If you are new here, read [Getting started](@/docs/getting-started.md) and then
 [The signed-bytes rule](@/docs/the-signed-bytes-rule.md) — the second one

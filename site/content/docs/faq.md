@@ -1,18 +1,20 @@
 +++
 title = "FAQ"
-description = "Common questions about OCMF and the ocmf Rust crate: what the format is, what a signature proves, why records must not be re-serialised, and how it relates to OCPP and Eichrecht."
+description = "What OCMF is, how to verify a record, what a signature proves, how it travels over OCPP, and how it relates to Eichrecht."
 weight = 12
 
 [extra]
+seo_title = "OCMF FAQ: signatures, keys, OCPP, Eichrecht"
 faq = [
-  { q = "What is OCMF?", a = "The Open Charge Metering Format is a text container that a certified meter in an EV charging station puts a reading into and signs. One record is one line: the literal header OCMF, a payload JSON object, and a signature JSON object, separated by pipes. It is specified by S.A.F.E. e.V. and is the working answer to German calibration law (Mess- und Eichrecht) for e-mobility." },
-  { q = "What does a valid OCMF signature prove?", a = "That the holder of one private key produced those exact bytes. It does not prove that the key belongs to the charge point the record names, that no record was removed from the session, or that the values may be billed. Those are three separate questions with three separate answers." },
-  { q = "Why must an OCMF payload never be re-serialised?", a = "The signature is ECDSA over SHA-256 of the payload section exactly as it was written. Key order, whitespace, number formatting and Unicode escapes all change on a round trip through a typed value, and every one of them changes the digest. Nine records in the S.A.F.E. reference corpus are pretty-printed, so this is not hypothetical." },
+  { q = "What is OCMF?", a = "The Open Charge Metering Format is a text container that a certified meter in an EV charging station puts a reading into and signs. One record is one line: the literal header OCMF, a payload JSON object, and a signature JSON object, separated by pipes. It is specified by S.A.F.E. e.V. and is the common answer to German calibration law (Mess- und Eichrecht) for e-mobility." },
+  { q = "How do I verify an OCMF record?", a = "Install the ocmf tool and run: ocmf verify record.ocmf --key @key.hex. A S.A.F.E. transparency XML file usually carries its own key, so ocmf verify container.xml is enough. In Rust, parse the text with Record::parse, read the key with PublicKey::from_text, and call ocmf::verify." },
+  { q = "What does a valid OCMF signature prove?", a = "That the holder of one private key produced those exact bytes. It does not prove that the key belongs to the charge point the record names, that no record was removed from the session, or that the values may be billed." },
+  { q = "Why must an OCMF payload never be re-serialised?", a = "The signature is ECDSA over SHA-256 of the payload section exactly as it was written. Key order, whitespace, number formatting and Unicode escapes all change on a round trip through a typed value, and every one of them changes the digest. Nine records in the S.A.F.E. reference corpus are pretty-printed." },
   { q = "Which signature algorithms does OCMF define?", a = "Seven, all ECDSA over SHA-256: secp192k1, secp192r1, secp256k1, secp256r1 (the default when the SA field is absent), brainpoolP256r1, secp384r1 and brainpoolP384r1. The ocmf crate verifies six in pure Rust (all but secp192k1) and all seven with its OpenSSL backend." },
   { q = "Does OCMF carry the public key?", a = "No. The specification puts key distribution out of band by design: a key reaches a verifier from a register, a transparency file, an OCPP message or a label on the station. A fourth record section carrying a key is withdrawn from the specification; the crate reads it and reports it as a deviation." },
   { q = "How does an OCMF record travel over OCPP?", a = "Inside SignedMeterValueType. The signedMeterData field holds Base64 of the OCMF string, signingMethod is empty because SA is already inside the record, encodingMethod is OCMF, and publicKey holds Base64 of a colon-composed oca:base16:asn1: string." },
   { q = "Can I use the ocmf crate on an embedded charge controller?", a = "Yes. It is no_std with alloc, forbids unsafe code, performs no I/O, never asks for the time and needs no randomness. CI builds it for thumbv7em-none-eabihf and wasm32-unknown-unknown." },
-  { q = "Why not use serde_json to parse the payload?", a = "Because a deserialise-into-a-struct reader loses the three things OCMF needs: the exact source span of every value, the visibility of duplicate keys, and unknown keys at every level. All three are load-bearing for a format whose signature covers the bytes." }
+  { q = "Why not use serde_json to parse the payload?", a = "Because a deserialise-into-a-struct reader loses the three things OCMF needs: the exact source span of every value, the visibility of duplicate keys, and unknown keys at every level." }
 ]
 +++
 
@@ -32,6 +34,20 @@ OCMF|{…payload JSON…}|{…signature JSON…}
 It is specified by S.A.F.E.&nbsp;e.V. and is the common answer to German
 calibration law (<i lang="de">Mess- und Eichrecht</i>) for e-mobility. This
 crate follows OCMF revision 1.4.1.
+
+### How do I verify an OCMF record?
+
+Install the tool and give it the record and the meter's public key:
+
+```console
+$ brew install hupe1980/tap/ocmf
+$ ocmf verify record.ocmf --key @key.hex
+```
+
+A S.A.F.E. transparency XML file usually carries its own key, so
+`ocmf verify container.xml` is enough. In Rust, use `Record::parse`,
+`PublicKey::from_text` and `ocmf::verify`: see
+[Getting started](@/docs/getting-started.md).
 
 ### What does a valid signature prove?
 
@@ -80,8 +96,7 @@ Both. `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`, no I/O, no clock and
 
 A deserialise-into-a-struct reader loses the three things this format needs: the
 exact source span of every value, the visibility of duplicate keys, and unknown
-keys at every level. All three are load-bearing when the signature covers the
-bytes.
+keys at every level.
 
 ### Why is there no `Deserialize` for `Record`?
 

@@ -2,13 +2,16 @@
 title = "CLI reference"
 description = "The ocmf command: explain, verify, session, sign, to-xml, to-ocpp, from-ocpp, conformance and curves."
 weight = 9
+
+[extra]
+seo_title = "ocmf command-line reference"
 +++
 
 ## Install
 
 ```console
 $ brew install hupe1980/tap/ocmf     # macOS or Linux; `brew info ocmf` shows where the conformance suite is
-$ cargo install ocmf-cli             # needs the OpenSSL development headers
+$ cargo install ocmf --features cli  # six curves; add `,backend-openssl` for all seven
 ```
 
 Or download a self-contained binary from the
@@ -16,9 +19,33 @@ Or download a self-contained binary from the
 statically, so all seven `[Tab. 22]` algorithms work with nothing else
 installed, and the conformance suite ships in the archive.
 
-The binary is called `ocmf`. Every command that takes records accepts a single
-record, a file with **one record per line** (blank lines and `#` comments
-skipped), a S.A.F.E. transparency XML container, or `-` for standard input.
+## Input
+
+Every command that takes records accepts files of records, S.A.F.E.
+transparency XML containers, or `-` for standard input. In a file, a record
+starts at each line that begins with `OCMF|` and runs to the next one, so its
+JSON may be spread over lines. Blank lines and `#` lines are skipped; anything
+else is reported as unreadable.
+
+Each record is named by where it starts: `fleet.ocmf:12`, or `file.xml[3]` for
+the fourth value of a container.
+
+## Exit status
+
+| Status | Means |
+|---|---|
+| 0 | every check that was asked for ran and passed |
+| 1 | a check failed: a signature that is not authentic, a session finding, a deviation the profile refuses |
+| 2 | something could not be checked: an unreadable record, no key, an unsupported curve, a wrong argument |
+
+Every record is processed whatever happened to the one before. When both occur,
+the status is 1, because a proven failure is the stronger statement.
+
+## Output
+
+Fields of a record are text somebody else wrote. Control characters,
+right-to-left overrides and other invisible characters are printed as `\u{…}`, so
+a record cannot move the cursor or turn the digits of a reading around.
 
 ## `explain`
 
@@ -31,11 +58,21 @@ $ ocmf explain fleet.ocmf --profile reference   # would the official tool accept
 $ ocmf explain record.ocmf --json               # the machine-readable report
 ```
 
-`--profile` is `interop` (default), `reference` or `strict`. Under `strict` the
-command exits non-zero when the record breaches the specification.
+`--profile` is `interop` (default), `reference` or `strict`. A record the profile
+refuses is reported, and the exit status is 1.
 
-The JSON report carries the record verbatim plus everything derived from it,
-with **every quantity as exact text**, never a JSON number.
+With `--json` every record of the input has one entry:
+
+```json
+[
+  { "label": "record.ocmf:1", "verified": null, "summary": { "record": "OCMF|…", … } },
+  { "label": "record.ocmf:2", "verified": null, "error": "truncated record: …" }
+]
+```
+
+`summary` carries the record verbatim plus everything derived from it, with
+**every quantity as exact text**, never a JSON number. `verified` is `null` here
+because `explain` does not check signatures.
 
 ## `verify`
 
@@ -46,12 +83,18 @@ $ ocmf verify container.xml                # the key travels with the record
 $ ocmf verify record.ocmf --key @key.hex --json
 ```
 
-`--key` accepts hex, Base64, an `oca:` composite, or `@path` to read from a
-file. `--profile` works as for `explain`. Exits non-zero if any record does not
-verify.
+`--key` accepts hex, Base64, PEM, an `oca:` composite, or `@path` to read from a
+file. `--profile` works as for `explain`.
 
-`--json` emits one report per record: the verdict, the record and everything
-derived from it, **the key that gave the verdict**, and the three deviations
+| Output | `verified` | Means |
+|---|---|---|
+| `VERIFIED` | `true` | the key signed these bytes |
+| `NOT VERIFIED` | `false` | it did not |
+| `REFUSED` | `null` | the profile refuses the record, so its signature was not looked at |
+| `NOT CHECKED` | `null` | nobody knows; `error` says why |
+
+`--json` emits one entry per record, as for `explain`. The summary of a verified
+record also carries **the key that gave the verdict** and the three deviations
 only a signature check can find — `RawSignatureNotDer`, `NonCanonicalDer` and
 `HighSSignature`.
 
@@ -60,17 +103,21 @@ rather than reported as a record with no header.
 
 ## `session`
 
-Runs the check-component rules over a transaction's records, in the order given.
+Runs the check-component rules over a transaction's records, in the order given,
+and checks their signatures when there is a key: `--key`, or the keys a container
+carries.
 
 ```console
-$ ocmf session start.ocmf end.ocmf
+$ ocmf session start.ocmf end.ocmf --key @key.pem
 $ ocmf session transaction.ocmf --profile reference
 $ ocmf session start.ocmf end.ocmf --json     # every quantity as exact text
 ```
 
 Prints which rule set applies (transaction or fiscal), the per-register totals,
-the weakest clock in the sequence, and every finding. Exits non-zero when the
-sequence does not hold together. See [Sessions](@/docs/sessions.md).
+the weakest clock in the sequence, and every finding. Without a key it says
+`signatures: not checked`, and a clean result is a statement about the sequence
+alone. A sequence in which a record cannot be read is not judged. See
+[Sessions](@/docs/sessions.md).
 
 ## `sign`
 
@@ -104,8 +151,14 @@ $ ocmf to-ocpp record.ocmf --key @key.hex > smv.json
 $ ocmf from-ocpp smv.json
 ```
 
-`to-xml` takes one or more record inputs. `from-ocpp` prints the record and
-verifies it against the key that travelled with it, if there is one.
+`to-xml` takes any number of records. `to-ocpp` takes exactly one, because an
+OCPP value carries one. In both, a record keeps the key it came with unless
+`--key` names another, and nothing is written when a record cannot be read.
+
+`from-ocpp` prints the record and checks it with the key that travelled with it;
+without one the exit status is 2. It also reads a `signedMeterData` that holds
+the record as plain text, and warns about that and about a `signingMethod` that
+is not what the record says.
 
 ## `conformance`
 
@@ -113,7 +166,7 @@ Runs a conformance suite against this build.
 
 ```console
 $ ocmf conformance conformance/suite.json
-163 case(s): 163 passed, 0 failed, 0 skipped
+168 case(s): 168 passed, 0 failed, 0 skipped
 $ ocmf conformance conformance/suite.json --verbose   # every case, not only failures
 ```
 

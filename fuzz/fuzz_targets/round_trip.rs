@@ -17,6 +17,10 @@ fuzz_target!(|data: &[u8]| {
     let naive: Vec<&str> = text.split('|').collect();
     let payload_has_pipe = record.payload_text().contains('|');
     if !payload_has_pipe && naive.len() > 2 {
-        assert_eq!(record.payload_text(), naive[1], "signed span must match the naive split");
+        assert_eq!(
+            record.payload_text(),
+            naive[1],
+            "signed span must match the naive split"
+        );
     }
 });

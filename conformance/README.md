@@ -1,6 +1,6 @@
 # The OCMF conformance suite
 
-`suite.json` holds 163 OCMF records, each with a stated expected outcome, for
+`suite.json` holds 168 OCMF records, each with a stated expected outcome, for
 **any** OCMF implementation to run, in any language. Nothing in it depends on
 Rust; the records are ordinary OCMF text. Table citations refer to OCMF revision
 1.4.1 (specification commit `e0a26be`), which has no conformance suite of its
@@ -10,8 +10,8 @@ own.
 
 | Group | Cases | What it pins down |
 |---|---|---|
-| `table/*` | 94: one per value of every closed table | `[Tab. 7, 10, 11, 13–21, 25]`. An implementation that maps an unknown value onto a known one fails here, and so does one that reads `"\u006bWh"` as anything but `kWh` |
-| `deviation/*` | 55: one per departure real meters make, **and one per field a record can render unreadable** | A missing `MS`, a quoted `RV`, a carried-forward `TM`, a bare `r‖s`, a non-canonical DER encoding, a high-`s` signature, a raw control character in a string, a value outside its table, an `ID` that is not the shape its `IT` states, a pipe inside `TT` — plus a `TM` nobody can read, an `RV` no exact decimal can hold, an `SA` outside `[Tab. 22]`, and an absent `PG`, `RD` or `SD` |
+| `table/*` | 97: one per value of every closed table | `[Tab. 7, 10, 11, 13–21, 25]`. An implementation that maps an unknown value onto a known one fails here, and so does one that reads `"\u006bWh"` as anything but `kWh` |
+| `deviation/*` | 57: one per departure real meters make, **and one per field a record can render unreadable** | A missing `MS`, a quoted `RV`, a carried-forward `TM`, a bare `r‖s`, a non-canonical DER encoding, a high-`s` signature, a raw control character in a string, a value outside its table, an `ID` that is not the shape its `IT` states, a pipe inside `TT` — plus a `TM` nobody can read, an `RV` no exact decimal can hold, an `SA` outside `[Tab. 22]`, and an absent `PG`, `RD` or `SD` |
 | `curve/*` | 7: one per algorithm of `[Tab. 22]` | Including brainpool and secp192k1, which most implementations cannot check |
 | `reject/*` | 7: byte sequences that must **not** be accepted | Truncated sections, a payload that is not an object, a signature that does not verify. The parser refuses *structure* only, so anything about a field's value is a `deviation/*` case with `"parses": true` instead |
 
@@ -33,7 +33,7 @@ own.
         "verifies": true,                 // does the signature check out against `key`?
         "deviations": ["MeterSerialMissing"],  // exactly these, in any order
         "readings": 2,                    // how many readings after carry-forward
-        "billable_readings": 0            // readings where meter=OK, no error flag, energy unit
+        "billable_readings": 0            // readings where meter=OK, no error flag, energy unit, no unreadable or repeated field
       }
     }
   ]
@@ -59,8 +59,8 @@ can ignore the field and still run the other five expectations.
 Against this crate:
 
 ```console
-$ cargo run -p ocmf-cli -- conformance conformance/suite.json
-163 case(s): 163 passed, 0 failed, 0 skipped
+$ cargo run -p ocmf --features cli,backend-openssl -- conformance conformance/suite.json
+168 case(s): 168 passed, 0 failed, 0 skipped
 ```
 
 With the installed CLI: `ocmf conformance conformance/suite.json`. It checks

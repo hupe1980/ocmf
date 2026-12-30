@@ -1,27 +1,13 @@
 //! Building and signing records.
 //!
-//! # Text first, always
-//!
-//! The builder produces the payload *text*, hashes those exact bytes, and signs
-//! the hash. There is no path from a typed value to a signature that does not go
-//! through the bytes that will be transmitted — which is the same rule the
-//! reading side enforces, stated from the other end.
-//!
-//! # Deterministic by default
-//!
-//! ECDSA leaks the private key if a nonce is ever reused across two signatures.
-//! On a charge controller with a weak entropy source that is not a theoretical
-//! risk, and the consequence is not one bad record but a fleet's worth of
-//! evidence voided at once. So the default signer is **RFC 6979 deterministic**
-//! ECDSA, which needs no randomness at all, and [`ExternalSigner`] hands the
-//! prehashed 32 bytes to a secure element or HSM — which is what a certified
-//! measuring capsule actually contains.
-//!
-//! # Nothing is emitted that cannot be read back
-//!
-//! Every record this builder produces is re-parsed and verified against the
-//! signer's own public key before it is returned. A signing path that can emit
-//! an unverifiable record is worse than no signing path at all.
+//! - **Text first.** The builder produces the payload text, hashes those bytes and
+//!   signs the hash. No typed value is ever signed.
+//! - **Deterministic.** The software signers follow RFC 6979 and need no
+//!   randomness, so a weak entropy source cannot repeat a nonce and leak the key.
+//!   [`ExternalSigner`] hands the 32-byte digest to a secure element or HSM.
+//! - **Read back.** Every record is parsed under
+//!   [`Profile::Strict`](crate::Profile::Strict) and verified against the signer's
+//!   own public key before it is returned.
 //!
 //! # Example
 //!
@@ -81,11 +67,12 @@
 //! # Ok(()) }
 //! ```
 
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use rust_decimal::Decimal;
 
-use crate::error::BuildError;
+use crate::error::{BuildError, VerifyError};
 use crate::key::PublicKey;
 use crate::payload::{
     ChargePointIdType, CurrentType, IdentificationFlag, IdentificationLevel, IdentificationType,
@@ -294,6 +281,13 @@ impl<'a> LossCompensationSpec<'a> {
 }
 
 /// One reading, for the builder.
+///
+/// Every field that is `None` is left out of the record, and a reader takes a
+/// field left out as **unchanged from the reading before** `[OCMF Tab. 7]`. So
+/// `transaction: None` after a [`begin`](Self::begin) is a second begin, not an
+/// unmarked reading; [`TransactionMarker::Charging`] is the way to write one.
+/// [`RecordBuilder`] resolves the omissions the way a reader will and refuses
+/// what does not come out as one begin and one end per register.
 #[derive(Debug, Clone)]
 pub struct ReadingSpec<'a> {
     /// `TM`.
@@ -434,13 +428,7 @@ impl<'a> RecordBuilder<'a> {
     /// The oldest `FV` that can describe this record: `CF` ⇒ 1.3, `LC` ⇒ 1.2,
     /// `TT` ⇒ 1.1, otherwise 1.0.
     ///
-    /// Stamping the newest revision instead is the obvious default and the
-    /// wrong one: the legally recognised verifier dispatches on `version <= 1.3`
-    /// (R7), so `1.4` on a record that uses nothing newer than 1.0 makes a
-    /// station's evidence unreadable by the tool a driver runs, for nothing.
-    ///
-    /// The unified OBIS range of `[OCMF Tab. 25]` arrived in 1.4 but changes no
-    /// field, so it does not raise the floor.
+    /// Not the newest, because the reference verifier refuses everything above 1.3.
     #[must_use]
     pub const fn required_format_version(&self) -> &'static str {
         if self.charge_controller_firmware.is_some() {
@@ -559,9 +547,6 @@ impl<'a> RecordBuilder<'a> {
 
     /// Renders the payload section exactly as it will be signed.
     ///
-    /// Exposed because it is worth being able to look at the bytes before they
-    /// are committed to.
-    ///
     /// # Errors
     ///
     /// [`BuildError`] when a required field is missing, a value contains `|`,
@@ -569,8 +554,8 @@ impl<'a> RecordBuilder<'a> {
     ///
     /// # Panics
     ///
-    /// Never: `validate` runs first and returns [`BuildError::MissingField`]
-    /// for an unset `PG`, which is the only value unwrapped below.
+    /// Never: `validate` returns [`BuildError::MissingField`] for an unset `PG`,
+    /// the only value unwrapped below.
     #[allow(clippy::too_many_lines, reason = "the canonical field order, in order")]
     pub fn payload_text(&self) -> Result<String, BuildError> {
         self.validate()?;
@@ -741,22 +726,21 @@ impl<'a> RecordBuilder<'a> {
                 return Err(BuildError::SelfCheck("the signed span moved"));
             }
             let key = signer.public_key()?;
-            crate::verify::verify(&record, &key)
-                .map_err(|_| BuildError::SelfCheck("the signature did not verify"))?;
+            crate::verify::verify(&record, &key).map_err(|e| {
+                BuildError::SelfCheck(match e {
+                    VerifyError::NotVerified => "the signature did not verify",
+                    VerifyError::Unsupported { .. } => "this build cannot check the signer's curve",
+                    VerifyError::Backend { .. } => "the cryptographic backend failed",
+                    _ => "the signer's public key does not fit the record",
+                })
+            })?;
         }
         Ok(buf)
     }
 
-    /// Everything that must hold before a byte is written.
-    ///
-    /// The bar is not "the builder produces JSON": it is that **a record this
-    /// crate writes is accepted by [`Profile::Strict`](crate::Profile)**, which
-    /// [`Self::sign`] then re-checks on the emitted text. So every value that
-    /// would become a `Departure::Specification` deviation on the reading side
-    /// is refused here — an undefined table value, an OBIS code outside the
-    /// `[OCMF Tab. 25]` form, a `TM` with no synchronisation letter — because a
-    /// station that emits one has to hear it from its own build, not from a
-    /// notified body.
+    /// Refuses every value that would be a `Departure::Specification` deviation when
+    /// read, so that what [`Self::sign`] writes passes
+    /// [`Profile::Strict`](crate::Profile).
     #[allow(clippy::too_many_lines, reason = "one check per rule Strict enforces")]
     fn validate(&self) -> Result<(), BuildError> {
         let required = |field: &'static str, spec: &'static str, present: bool| {
@@ -809,7 +793,7 @@ impl<'a> RecordBuilder<'a> {
         required("MS", "OCMF Tab. 3", self.meter_serial.is_some())?;
 
         if let Some(v) = self.format_version {
-            defined("FV", "OCMF Tab. 1", is_major_minor(v))?;
+            defined("FV", "OCMF Tab. 1", crate::payload::is_major_minor(v))?;
         }
 
         // ── The user assignment ────────────────────────────────────────────
@@ -868,6 +852,9 @@ impl<'a> RecordBuilder<'a> {
         }
 
         // ── The readings ───────────────────────────────────────────────────
+        let (mut unit, mut register, mut marker) = (false, None, None);
+        // The registers that have begun, and the ones that have ended.
+        let (mut begun, mut ended) = (BTreeSet::new(), BTreeSet::new());
         for r in &self.readings {
             // A `TM` whose civil fields are not a date would be written and
             // then fail to read back; `[OCMF Tab. 19]`'s letter is not
@@ -887,8 +874,14 @@ impl<'a> RecordBuilder<'a> {
             }
             // `[OCMF Tab. 7]`'s exemption covers a reading with no value at
             // all; a value with no unit is not a quantity.
+            // `RI` and `RU` are a group: a reading that writes one of them
+            // inherits neither.
+            if r.obis.is_some() || r.unit.is_some() {
+                (unit, register) = (r.unit.is_some(), None);
+            }
+            required("RI", "OCMF Tab. 7", r.unit.is_none() || r.obis.is_some())?;
             if r.value.is_some() {
-                required("RU", "OCMF Tab. 7", r.unit.is_some())?;
+                required("RU", "OCMF Tab. 7", unit)?;
             }
             if let Some(flags) = r.error_flags {
                 defined(
@@ -905,34 +898,34 @@ impl<'a> RecordBuilder<'a> {
                     spec: "OCMF Tab. 25",
                 })?;
                 defined("RI", "OCMF Tab. 25", parsed.is_canonical())?;
+                register = Some(parsed.canonical());
             }
-        }
-
-        let count = |f: fn(TransactionMarker) -> bool| {
-            self.readings
-                .iter()
-                .filter(|r| r.transaction.is_some_and(f))
-                .count()
-        };
-        if count(TransactionMarker::is_begin) > 1 {
-            return Err(BuildError::TransactionMarkers {
-                reason: "more than one reading marks the begin of the transaction",
-            });
-        }
-        if count(TransactionMarker::is_end) > 1 {
-            return Err(BuildError::TransactionMarkers {
-                reason: "more than one reading marks the end of the transaction",
-            });
+            // One begin and one end per register, on the fields as a reader
+            // will resolve them: a record that interleaves an import and an
+            // export register lawfully begins both.
+            marker = r.transaction.or(marker);
+            let twice = |seen: &mut BTreeSet<_>, reason| {
+                if seen.insert(register.clone()) {
+                    Ok(())
+                } else {
+                    Err(BuildError::TransactionMarkers { reason })
+                }
+            };
+            if marker.is_some_and(TransactionMarker::is_begin) {
+                twice(
+                    &mut begun,
+                    "two readings of one register mark the begin of the transaction",
+                )?;
+            }
+            if marker.is_some_and(TransactionMarker::is_end) {
+                twice(
+                    &mut ended,
+                    "two readings of one register mark the end of the transaction",
+                )?;
+            }
         }
         Ok(())
     }
-}
-
-/// `<major>.<minor>` — `[OCMF Tab. 1]`'s shape for `FV`.
-fn is_major_minor(v: &str) -> bool {
-    let digits = |p: &str| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit());
-    v.split_once('.')
-        .is_some_and(|(major, minor)| digits(major) && digits(minor))
 }
 
 struct Writer<'w> {
@@ -1248,7 +1241,7 @@ mod tests {
         assert_eq!(fv(base().format_version("1.4")), "1.4", "explicit wins");
 
         // And the derived default is one the legally recognised verifier reads,
-        // which "the newest version number" would not have been (R7).
+        // which "the newest version number" would not have been.
         let record = base().sign(&signer()).unwrap();
         crate::Record::parse_with(
             record.as_str(),
@@ -1418,5 +1411,68 @@ mod tests {
     fn a_signer_never_prints_its_key() {
         let s = alloc::format!("{:?}", signer());
         assert_eq!(s, "Secp256r1Signer(<redacted>)");
+    }
+
+    #[test]
+    fn markers_are_counted_per_register_the_way_a_reader_resolves_them() {
+        const IMPORT: &str = "01-00:B1.08.00*FF";
+        const EXPORT: &str = "01-00:C1.08.00*FF";
+        let at = |hour: u32, obis| {
+            ReadingSpec::new(
+                a_time(&alloc::format!("2024-03-01T0{hour}:00:00,000+0100 S")),
+                Decimal::from(hour),
+                obis,
+                Unit::KWh,
+            )
+        };
+        let build = |readings: Vec<ReadingSpec<'static>>| {
+            readings
+                .into_iter()
+                .fold(
+                    RecordBuilder::new()
+                        .pagination(Pagination::transaction(1))
+                        .meter_serial("M-1")
+                        .identification(
+                            false,
+                            IdentificationLevel::None,
+                            Vec::new(),
+                            IdentificationType::None,
+                            "",
+                        ),
+                    RecordBuilder::reading,
+                )
+                .sign(&signer())
+        };
+        let refused = |r| matches!(build(r), Err(BuildError::TransactionMarkers { .. }));
+
+        // Both registers of a bidirectional meter begin and end.
+        let both = build(alloc::vec![
+            at(1, IMPORT).begin(),
+            at(1, EXPORT).begin(),
+            at(2, IMPORT).end(),
+            at(2, EXPORT).end(),
+        ])
+        .unwrap();
+        #[cfg(feature = "session")]
+        assert!(crate::session::validate(&[both.record().unwrap()]).is_clean());
+        assert_eq!(both.record().unwrap().payload().readings().len(), 4);
+
+        // Left out, `TX` is the reading before's: a second begin, not no marker.
+        assert!(refused(alloc::vec![
+            at(1, IMPORT).begin(),
+            at(2, IMPORT),
+            at(3, IMPORT).end()
+        ]));
+        // Left out, `RI` and `RU` are the reading before's: the same register.
+        let mut same = at(1, IMPORT).begin();
+        (same.obis, same.unit) = (None, None);
+        assert!(refused(alloc::vec![at(1, IMPORT).begin(), same]));
+        // They go together: a unit alone says nothing about the register.
+        let mut half = at(1, IMPORT).begin();
+        half.obis = None;
+        assert!(matches!(
+            build(alloc::vec![at(1, IMPORT).begin(), half]),
+            Err(BuildError::MissingField { field: "RI", .. })
+        ));
     }
 }

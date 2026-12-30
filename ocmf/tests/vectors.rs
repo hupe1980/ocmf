@@ -1,14 +1,8 @@
 //! Cross-curve vectors: every algorithm `[OCMF Tab. 22]` defines, and every
-//! encoding shape the field is known to emit.
+//! encoding the field is known to emit. The reference corpus has only two records
+//! for some curves and one Base64 signature.
 //!
-//! The reference corpus is real data, and that is its value — but it is thin
-//! where it matters most. Exactly two of its records are brainpoolP256r1 and two
-//! are secp192k1, and none of them exercises a `base64` signature. These vectors
-//! fill the gap: **generated with OpenSSL, verified by OpenSSL before being
-//! checked in**, so a curve that this crate gets wrong fails here rather than in
-//! a dispute four years from now.
-//!
-//! Regenerate with `tests/vectors/README.md`.
+//! Generated and verified with OpenSSL; see `tests/vectors/README.md`.
 
 use std::collections::BTreeSet;
 

@@ -1,7 +1,10 @@
 +++
 title = "Deviations and profiles"
-description = "How ocmf reports departures from the OCMF specification: the Departure classes, the full DeviationKind catalogue, and the three parsing profiles."
+description = "How ocmf reports departures from the OCMF specification: the classes, the full DeviationKind list and the three parsing profiles."
 weight = 4
+
+[extra]
+seo_title = "OCMF deviations and parsing profiles"
 +++
 
 Parsing runs in a **profile**, and every departure from the specification
@@ -34,11 +37,11 @@ Deviations arrive in record order. Each carries the value that caused it,
 quoted, escaped and truncated to 48 characters so attacker-controlled text is
 safe to log.
 
-Eight kinds are advisory: a pretty-printed payload (lawful, but destroyed by
-re-serialising), a duplicate JSON key, carry-forward of a mandatory field, an
-absent `FV`, a high-`s` signature, an `FV` newer than the reference verifier
-reads, readings dropped by a `Limits` bound, and two `IF` flags from the same
-group. Everything else is a breach.
+Six kinds are advisory: a pretty-printed payload (lawful, but destroyed by
+re-serialising), carry-forward of a mandatory field, an absent `FV`, a high-`s`
+signature, an `FV` newer than the reference verifier reads, and two `IF` flags
+from the same group. Everything else is a breach — a JSON key written twice
+included, because two readers may take two statements from the same signed bytes.
 
 ## The profiles
 
@@ -102,8 +105,7 @@ Grouped by where they occur:
 `IdentificationTypeMissing`, `IdentificationDataFormat`, `ChargePointIdFormat`,
 `IdentificationFlagsCardinality`, `IdentificationFlagsDuplicateGroup`,
 `SourceUnidentifiable`, `PaginationMissing`, `PaginationMalformed`,
-`PaginationLeadingZero`, `ReadingsMissing`, `ReadingsTruncated`,
-`LossCompensationIncomplete`, `FieldTooLong`, `FieldTypeMismatch`,
+`PaginationLeadingZero`, `ReadingsMissing`, `LossCompensationIncomplete`, `FieldTooLong`, `FieldTypeMismatch`,
 `UnknownKey`, `UndefinedTableValue`, `ScalarFieldNotAString`,
 `ExtensionInsideReading`.
 
@@ -134,5 +136,9 @@ reported, so a record with a bad field can still be parsed and verified:
 
 An undecodable `SD` costs the signature, not the payload. A string field that
 arrives as a JSON number is read as its literal text. An unreadable `TM` costs
-the reading its clock. The one non-fatal loss is a `Limits` bound on `RD`: the
-surplus readings are dropped and reported as `ReadingsTruncated`.
+the reading its clock.
+
+A field that is there and cannot be read says *something*, so it is never filled
+in from the reading before. `Reading::doubtful()` names such fields, a later
+reading that omits one inherits the doubt along with it, and a reading with a
+doubtful field is not billable.

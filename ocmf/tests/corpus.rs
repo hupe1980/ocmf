@@ -1,18 +1,8 @@
-//! The reference corpus, checked record by record against an independent
-//! oracle.
+//! The reference corpus, checked against an independent oracle.
 //!
 //! `tests/corpus/records.json` holds every OCMF record in the S.A.F.E.
-//! Transparenzsoftware test data (Apache-2.0, see `NOTICE`), each with the
-//! public key it ships with and **OpenSSL's verdict on it**. OpenSSL is the
-//! oracle precisely because it is not this crate: a bug shared between the
-//! implementation and its test data would be invisible.
-//!
-//! What these tests assert is not "the code does what it does". It is:
-//!
-//! - every real record parses, and reproduces itself byte for byte;
-//! - this crate agrees with OpenSSL on all 251 records where a verdict exists
-//!   (247 authentic, 4 not);
-//! - the field statistics that shaped the design are still true of the data.
+//! Transparenzsoftware test data (Apache-2.0, see `NOTICE`), with its public key
+//! and **OpenSSL's verdict**: 247 authentic, 4 not, 5 without a verdict.
 
 use std::collections::BTreeMap;
 
@@ -481,4 +471,84 @@ fn every_curve_in_the_corpus_is_one_this_crate_names() {
     // refuse" was not an option for this crate.
     assert!(seen.contains_key(Curve::Secp256r1.name()));
     assert!(seen.len() >= 2, "curves seen: {seen:?}");
+}
+
+/// A record a real meter signed on brainpoolP384r1. The S.A.F.E. corpus has
+/// none, so without it that curve was only ever checked against vectors.
+#[test]
+#[cfg(feature = "verify")]
+fn a_real_brainpool_p384_record_verifies() {
+    const KEY: &str = "04521C09090AB6A2826A613D36483A71F789F6C0D900F9A9106415EA8BE3F6AFEB5926B39E264CB3727647DA49B153370221F18048B343AC0318203F7043F840CD8BB5C9C6734C0DB46B19711AD94A0DB8F1FA854E2D60D25B33D7DDE145F61E6C";
+    let text = include_str!("corpus/em580.ocmf");
+    let record = Record::parse(text).unwrap();
+    assert_eq!(record.signature().curve(), Some(Curve::BrainpoolP384r1));
+    let key = PublicKey::from_text(KEY, record.signature().curve()).unwrap();
+    let tampered = text.replace("1.643", "1.644");
+    let tampered = Record::parse(&tampered).unwrap();
+    // The payload has spaces in it (`"LI": 99`), and they are signed.
+    let compact = text.replace("\": ", "\":");
+    let compact = Record::parse(&compact).unwrap();
+    if ocmf::verify::is_supported(Curve::BrainpoolP384r1) {
+        ocmf::verify(&record, &key).expect("OpenSSL says so too");
+        for changed in [&tampered, &compact] {
+            assert_eq!(
+                ocmf::verify(changed, &key).unwrap_err(),
+                ocmf::VerifyError::NotVerified
+            );
+        }
+    } else {
+        assert!(matches!(
+            ocmf::verify(&record, &key),
+            Err(ocmf::VerifyError::Unsupported { .. })
+        ));
+    }
+}
+
+/// What the session rules say about every record on its own, and how many
+/// readings can be billed. A change here is a change in what this crate tells
+/// an operator about records that exist.
+#[test]
+#[cfg(feature = "session")]
+fn what_the_session_rules_say_about_real_records() {
+    let mut findings: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut clean, mut totals, mut billable) = (0usize, 0usize, 0usize);
+    for e in &corpus() {
+        let r = Record::parse(&e.record).unwrap();
+        let readings = r.payload().readings();
+        billable += readings.iter().filter(|x| x.is_billable()).count();
+        let report = ocmf::session::validate(&[r]);
+        clean += usize::from(report.is_clean());
+        totals += report.totals().len();
+        let mut kinds: Vec<String> = report
+            .findings()
+            .iter()
+            .map(|f| {
+                let name = format!("{f:?}");
+                name.split([' ', '(']).next().unwrap().to_string()
+            })
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        for k in kinds {
+            *findings.entry(k).or_default() += 1;
+        }
+    }
+    assert_eq!((clean, totals, billable), (1, 239, 692), "{findings:?}");
+    let expected = [
+        ("ClockNotSynchronised", 243),
+        ("ErrorFlagged", 4),
+        ("MeterNotOk", 4),
+        ("NoBegin", 10),
+        ("NoEnd", 10),
+        // KEBA writes the `1.9.0` register in the end reading only.
+        ("RegisterEndWithoutBegin", 200),
+        ("TransactionFaulted", 2),
+    ];
+    assert_eq!(
+        findings,
+        expected
+            .into_iter()
+            .map(|(k, n)| (k.to_string(), n))
+            .collect()
+    );
 }

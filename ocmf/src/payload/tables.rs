@@ -1,10 +1,6 @@
 //! The closed value sets of the specification, one type per table.
 //!
-//! Every one of these carries an escape variant for a value the tables do not
-//! define. That is not laxity: a station that writes an unknown meter state has
-//! written *something*, and the only safe reading of "something" is "not
-//! `OK`". Throwing the record away instead would lose the evidence; mapping the
-//! unknown value onto a known one would invent it. So the unknown value is kept
+//! Each has a variant for a value its table does not define. The value is kept
 //! verbatim, and every predicate that could authorise money answers `false` for
 //! it.
 
@@ -357,25 +353,13 @@ pub enum Unit<'a> {
 impl<'a> Unit<'a> {
     /// Reads a unit.
     #[must_use]
-    pub const fn parse(s: &'a str) -> Self {
-        // `match` on strings is not const; a small chain is.
-        if str_eq(s, "kWh") {
-            Self::KWh
-        } else if str_eq(s, "Wh") {
-            Self::Wh
-        } else if str_eq(s, "mOhm") {
-            Self::MilliOhm
-        } else if str_eq(s, "uOhm") {
-            Self::MicroOhm
-        } else {
-            Self::Other(s)
-        }
+    pub fn parse(s: &'a str) -> Self {
+        Self::from_parts(s, s)
     }
 
     /// Reads a unit from a JSON string, matching the table on its decoded
     /// value.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
+    pub(crate) fn parse_decoded(s: &RawStr<'a>) -> Self {
         Self::from_parts(&s.decode(), s.as_raw())
     }
 
@@ -384,8 +368,7 @@ impl<'a> Unit<'a> {
     /// The two differ when the source used a `\uXXXX` escape, and — for a
     /// field a real record wrote as a JSON *number* — when there was no string
     /// to decode at all.
-    #[must_use]
-    pub fn from_parts(decoded: &str, raw: &'a str) -> Self {
+    pub(crate) fn from_parts(decoded: &str, raw: &'a str) -> Self {
         decoded_or_raw(
             decoded,
             raw,
@@ -438,21 +421,6 @@ impl<'a> Unit<'a> {
     }
 }
 
-const fn str_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 impl fmt::Display for Unit<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -474,21 +442,8 @@ pub enum CurrentType<'a> {
 impl<'a> CurrentType<'a> {
     /// Reads a current type.
     #[must_use]
-    pub const fn parse(s: &'a str) -> Self {
-        if str_eq(s, "AC") {
-            Self::Ac
-        } else if str_eq(s, "DC") {
-            Self::Dc
-        } else {
-            Self::Other(s)
-        }
-    }
-
-    /// Reads a current type from a JSON string, matching the table on its
-    /// decoded value.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
-        Self::from_parts(&s.decode(), s.as_raw())
+    pub fn parse(s: &'a str) -> Self {
+        Self::from_parts(s, s)
     }
 
     /// Reads a value whose decoded form and source text are already in hand.
@@ -496,8 +451,7 @@ impl<'a> CurrentType<'a> {
     /// The two differ when the source used a `\uXXXX` escape, and — for a
     /// field a real record wrote as a JSON *number* — when there was no string
     /// to decode at all.
-    #[must_use]
-    pub fn from_parts(decoded: &str, raw: &'a str) -> Self {
+    pub(crate) fn from_parts(decoded: &str, raw: &'a str) -> Self {
         decoded_or_raw(
             decoded,
             raw,
@@ -567,26 +521,7 @@ impl<'a> IdentificationLevel<'a> {
     /// Reads a level.
     #[must_use]
     pub fn parse(s: &'a str) -> Self {
-        match s {
-            "NONE" => Self::None,
-            "HEARSAY" => Self::Hearsay,
-            "TRUSTED" => Self::Trusted,
-            "VERIFIED" => Self::Verified,
-            "CERTIFIED" => Self::Certified,
-            "SECURE" => Self::Secure,
-            "MISMATCH" => Self::Mismatch,
-            "INVALID" => Self::Invalid,
-            "OUTDATED" => Self::Outdated,
-            "UNKNOWN" => Self::Unknown,
-            other => Self::Other(other),
-        }
-    }
-
-    /// Reads a level from a JSON string, matching the table on its decoded
-    /// value.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
-        Self::from_parts(&s.decode(), s.as_raw())
+        Self::from_parts(s, s)
     }
 
     /// Reads a value whose decoded form and source text are already in hand.
@@ -594,8 +529,7 @@ impl<'a> IdentificationLevel<'a> {
     /// The two differ when the source used a `\uXXXX` escape, and — for a
     /// field a real record wrote as a JSON *number* — when there was no string
     /// to decode at all.
-    #[must_use]
-    pub fn from_parts(decoded: &str, raw: &'a str) -> Self {
+    pub(crate) fn from_parts(decoded: &str, raw: &'a str) -> Self {
         decoded_or_raw(
             decoded,
             raw,
@@ -710,34 +644,7 @@ impl<'a> IdentificationType<'a> {
     /// Reads a type.
     #[must_use]
     pub fn parse(s: &'a str) -> Self {
-        match s {
-            "NONE" => Self::None,
-            "DENIED" => Self::Denied,
-            "UNDEFINED" => Self::Undefined,
-            "ISO14443" => Self::Iso14443,
-            "ISO15693" => Self::Iso15693,
-            "EMAID" => Self::Emaid,
-            "EVCCID" => Self::Evccid,
-            "EVCOID" => Self::Evcoid,
-            "ISO7812" => Self::Iso7812,
-            "CARD_TXN_NR" => Self::CardTxnNr,
-            "CENTRAL" => Self::Central,
-            "CENTRAL_1" => Self::Central1,
-            "CENTRAL_2" => Self::Central2,
-            "LOCAL" => Self::Local,
-            "LOCAL_1" => Self::Local1,
-            "LOCAL_2" => Self::Local2,
-            "PHONE_NUMBER" => Self::PhoneNumber,
-            "KEY_CODE" => Self::KeyCode,
-            other => Self::Other(other),
-        }
-    }
-
-    /// Reads a type from a JSON string, matching the table on its decoded
-    /// value.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
-        Self::from_parts(&s.decode(), s.as_raw())
+        Self::from_parts(s, s)
     }
 
     /// Reads a value whose decoded form and source text are already in hand.
@@ -745,8 +652,7 @@ impl<'a> IdentificationType<'a> {
     /// The two differ when the source used a `\uXXXX` escape, and — for a
     /// field a real record wrote as a JSON *number* — when there was no string
     /// to decode at all.
-    #[must_use]
-    pub fn from_parts(decoded: &str, raw: &'a str) -> Self {
+    pub(crate) fn from_parts(decoded: &str, raw: &'a str) -> Self {
         decoded_or_raw(
             decoded,
             raw,
@@ -912,8 +818,7 @@ impl<'a> IdentificationFlag<'a> {
     /// A flag the tables define keeps its **raw** text, because the four
     /// variants borrow: an escaped `RFID_PLAIN` is still an RFID flag, and the
     /// text a caller reads back is the one the record wrote.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
+    pub(crate) fn parse_decoded(s: &RawStr<'a>) -> Self {
         let raw = s.as_raw();
         let decoded = s.decode();
         let group = match IdentificationFlag::parse(decoded.as_ref()) {
@@ -985,18 +890,7 @@ impl<'a> ChargePointIdType<'a> {
     /// Reads a type.
     #[must_use]
     pub fn parse(s: &'a str) -> Self {
-        match s {
-            "EVSEID" => Self::EvseId,
-            "CBIDC" => Self::ChargeBoxAndConnector,
-            other => Self::Other(other),
-        }
-    }
-
-    /// Reads a type from a JSON string, matching the table on its decoded
-    /// value.
-    #[must_use]
-    pub fn parse_decoded(s: &RawStr<'a>) -> Self {
-        Self::from_parts(&s.decode(), s.as_raw())
+        Self::from_parts(s, s)
     }
 
     /// Reads a value whose decoded form and source text are already in hand.
@@ -1004,8 +898,7 @@ impl<'a> ChargePointIdType<'a> {
     /// The two differ when the source used a `\uXXXX` escape, and — for a
     /// field a real record wrote as a JSON *number* — when there was no string
     /// to decode at all.
-    #[must_use]
-    pub fn from_parts(decoded: &str, raw: &'a str) -> Self {
+    pub(crate) fn from_parts(decoded: &str, raw: &'a str) -> Self {
         decoded_or_raw(
             decoded,
             raw,
@@ -1185,15 +1078,15 @@ mod tests {
         assert_eq!(Unit::parse_decoded(f("RU")), Unit::KWh);
         assert!(Unit::parse_decoded(f("RU")).is_energy());
         assert_eq!(
-            IdentificationType::parse_decoded(f("IT")),
+            IdentificationType::from_parts(&f("IT").decode(), f("IT").as_raw()),
             IdentificationType::Iso14443
         );
         assert_eq!(
-            IdentificationLevel::parse_decoded(f("IL")),
+            IdentificationLevel::from_parts(&f("IL").decode(), f("IL").as_raw()),
             IdentificationLevel::Verified
         );
         assert_eq!(
-            ChargePointIdType::parse_decoded(f("CT")),
+            ChargePointIdType::from_parts(&f("CT").decode(), f("CT").as_raw()),
             ChargePointIdType::EvseId
         );
         assert!(matches!(

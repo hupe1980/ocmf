@@ -20,5 +20,16 @@ data: it is this project's own measurement, recorded with
 
 and is used as an oracle independent of the crate under test.
 
+The file `em580.ocmf` in this directory is one OCMF record a Carlo Gavazzi EM580
+produced, taken unmodified (a final line break was added) from EVerest:
+
+    https://github.com/EVerest/EVerest
+    commit 2e51a3f
+    modules/HardwareDrivers/PowerMeters/CarloGavazzi_EM580/ocmf_validation/
+
+Copyright Pionix GmbH and Contributors to EVerest. Licensed under the Apache
+License, Version 2.0. Its public key, in `tests/corpus.rs`, is from the same
+directory. It is not counted among the records of the S.A.F.E. corpus.
+
 The OCMF specification itself (CC BY-ND 4.0) is *not* redistributed here; it is
 fetched into a gitignored reference directory by `cargo xtask spec-sync`.
