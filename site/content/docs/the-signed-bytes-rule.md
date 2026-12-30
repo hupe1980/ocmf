@@ -2,6 +2,9 @@
 title = "The signed-bytes rule"
 description = "Why an OCMF signature covers the payload exactly as written, what that forbids, and how the section scanner finds the span without splitting on the pipe."
 weight = 2
+
+[extra]
+seo_title = "What an OCMF signature covers"
 +++
 
 ## What the specification says

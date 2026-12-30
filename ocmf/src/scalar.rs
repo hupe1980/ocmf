@@ -1,17 +1,9 @@
-//! Big-endian scalar arithmetic, for the three questions ECDSA asks about `s`.
+//! Big-endian scalar arithmetic, for what ECDSA asks about `s`: is it in range, is
+//! it the high half of the malleable pair, what is its twin.
 //!
-//! Not a bignum library: four operations on fixed-width big-endian byte
-//! strings. They exist so that everything ECDSA needs to know about `s` — is it
-//! in range, is it the high half of the malleable pair, what is its twin — is
-//! *derived* from one constant per curve, [`Curve::order`](crate::Curve),
-//! rather than from a second table of half-orders that can disagree with the
-//! first. The orders themselves are checked against `RustCrypto`'s and
-//! `OpenSSL`'s copies.
-//!
-//! All functions are total, allocation-light and constant in *shape* rather
-//! than in time. They run on public data only — a signature and a group order
-//! are both public — so timing is not a concern here: there is no secret for a
-//! timing side channel to leak.
+//! All of it is derived from one constant per curve,
+//! [`Curve::order`](crate::Curve). It is not constant-time, and need not be: a
+//! signature and a group order are public.
 
 use alloc::vec::Vec;
 

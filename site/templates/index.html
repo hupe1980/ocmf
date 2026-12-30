@@ -5,6 +5,7 @@
   {% set d = section.description %}
   {% set u = section.permalink %}
   {% set is_article = false %}
+  {% set noindex = false %}
   {% include "partials/head.html" %}
 {% endblock %}
 
@@ -14,12 +15,12 @@
 
   <section class="hero">
     <p class="eyebrow">Rust · no_std · {{ config.extra.algorithms }} signature algorithms</p>
-    <h1>Signed meter records, read without disturbing the bytes.</h1>
+    <h1>Read, verify and sign OCMF records in Rust</h1>
     <p class="lede">
-      <strong>ocmf</strong> is the Rust implementation of the Open Charge Metering
-      Format — the container a certified meter in an EV charging station signs a
-      reading into, and the working answer to German calibration law
-      (<i lang="de">Mess- und Eichrecht</i>) for e-mobility.
+      <strong>ocmf</strong> is a Rust library and command-line tool for the Open
+      Charge Metering Format: the signed record that lets a driver check the
+      kilowatt-hours on a charging invoice, as German calibration law
+      (<i lang="de">Mess- und Eichrecht</i>) requires.
     </p>
     <div class="cta">
       <a class="btn primary" href="{{ get_url(path='@/docs/getting-started.md') | safe }}">Get started</a>
@@ -37,7 +38,7 @@
 
   <section class="section" aria-labelledby="rule">
     <div class="section-head">
-      <h2 id="rule">The rule everything else follows from</h2>
+      <h2 id="rule">The signed bytes are never rebuilt</h2>
       <p>
         The signature is ECDSA over SHA-256 of the payload section
         <em>exactly as it was written</em>. Parse into a struct, serialise it
@@ -54,8 +55,8 @@
           produces signable bytes from a typed value.
         </p>
         <p>
-          Nine records in the reference corpus are pretty-printed. Any
-          implementation that re-serialises destroys them.
+          Nine records in the reference corpus are pretty-printed. Serialising
+          them again breaks their signatures.
         </p>
         <p><a href="{{ get_url(path='@/docs/the-signed-bytes-rule.md') | safe }}">How the section scanner finds the span →</a></p>
       </div>
@@ -91,15 +92,15 @@
       </article>
       <article class="card">
         <h3>Signs, safely by default</h3>
-        <p>RFC 6979 deterministic ECDSA — no nonce, no RNG — low-<code>s</code>
+        <p>Deterministic ECDSA (RFC 6979), which needs no random numbers, low-<code>s</code>
            output, an HSM seam, and every record re-read and re-verified before
            it is returned.</p>
       </article>
       <article class="card">
         <h3>Checks a whole session</h3>
-        <p>Continuous pagination, one begin and one end in their places, one
-           source, error states fatal: every rule the specification assigns to a
-           check component.</p>
+        <p>Continuous pagination, one begin and one end, one source, no
+           error states. A total is given only where the records allow exactly
+           one answer.</p>
       </article>
       <article class="card">
         <h3>Moves it, both ways</h3>
@@ -119,46 +120,36 @@
 
   <section class="section" aria-labelledby="explain">
     <div class="section-head">
-      <h2 id="explain">Written from the data, not only from the document</h2>
+      <h2 id="explain">See what a record says, and where it deviates</h2>
       <p>
-        Every design decision is anchored in a measurement over 256 real records
-        from eleven vendors, each carrying OpenSSL&rsquo;s independent verdict.
+        Tested on {{ config.extra.corpus_records }} real records from eleven vendors, with
+        OpenSSL&rsquo;s verdict as the reference.
       </p>
     </div>
     <div class="split">
       <div>
         <p>
           89&nbsp;% of real records omit a field the specification marks
-          mandatory. A strict parser rejects nine records in ten; a lenient one
-          never tells an operator their fleet emits records the official tool
-          will reject. So parsing runs in a <strong>profile</strong>, and every
-          departure is reported rather than swallowed.
-        </p>
-        <p>
-          Twenty-six of those records carry a value no closed table defines — a
-          unit called <code>sec</code>, a charge-point identifier written as a
-          JSON number, RFID UIDs of the wrong width. They parse clean everywhere
-          else.
+          mandatory. <strong>ocmf</strong> reads them, reports every departure
+          with the table it breaks, and lets a <strong>profile</strong> decide
+          what is refused.
         </p>
         <p><a href="{{ get_url(path='@/docs/deviations-and-profiles.md') | safe }}">Deviations, departures and profiles →</a></p>
       </div>
       <div>
 <pre><code class="language-console">$ ocmf explain record.ocmf
-record.ocmf
+record.ocmf:1
   format version   1.0
   gateway          KEBA_KCP30 / 17619300 / 2.8.5
-  meter            - - serial (absent) fw -
   pagination       T32
   algorithm        ECDSA-secp256r1-SHA256  (defaulted; SA absent)
-  payload bytes    391
   readings         2
-    [0] 2019-08-13T10:03:15,000+0000 I    0.2596 kWh  1-b:1.8.0   billable
-    [1] 2019-08-13T10:03:36,000+0000 R    0.2597 kWh  1-b:1.8.0   billable
+    [0] 2019-08-13T10:03:15,000+0000 I  0.2596 kWh  1-b:1.8.0  billable
+    [1] 2019-08-13T10:03:36,000+0000 R  0.2597 kWh  1-b:1.8.0  billable
     01-0B:01.08.00       &#916; 0.0001 kWh
   deviations       3 (3 breach the specification, 0 advisory)
-    ! `MS` is absent although it is mandatory at byte 5 [OCMF Tab. 3]
-    ! OBIS code is not in the canonical form: "1-b:1.8.0" at RD[0].RI [OCMF Tab. 25]
-    ! OBIS code is not in the canonical form: "1-b:1.8.0" at RD[1].RI [OCMF Tab. 25]</code></pre>
+    ! `MS` is absent although it is mandatory at byte 5 [OCMF Tab. 3, …]
+    …</code></pre>
       </div>
     </div>
   </section>

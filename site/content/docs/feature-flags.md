@@ -2,6 +2,9 @@
 title = "Feature flags and no_std"
 description = "Cargo features for the ocmf crate, the embedded build, the dependency budget, and the supported Rust version."
 weight = 11
+
+[extra]
+seo_title = "Cargo features and no_std"
 +++
 
 ## Defaults
@@ -24,12 +27,13 @@ default = ["std", "verify", "sign", "session", "curve-p256"]
 | `curve-p384` / `curve-k256` / `curve-bp256` / `curve-bp384` | secp384r1 / secp256k1 / brainpoolP256r1 / brainpoolP384r1, verify and sign |
 | `curve-p192` | secp192r1, verify only. The one feature that pulls a pre-release crate (`p192`), so nothing else enables it |
 | `curves-pure` | all six pure-Rust curves above |
-| `backend-openssl` | **all seven** algorithms against the system OpenSSL — the only way to check secp192k1. The pure-Rust backend is still tried first |
+| `backend-openssl` | **all seven** algorithms against the system OpenSSL — needed for secp192k1. The pure-Rust backend is still tried first |
 | `vendored-openssl` | the same, built from source and linked statically. For distributable binaries; needs a C compiler and perl and takes minutes to build |
 | `ocpp` | `SignedMeterValueType` and the `oca:` public-key composition |
 | `xml` | the S.A.F.E. transparency container, read and write |
 | `serde` | `Serialize` on the derived report and the session report, and `Serialize`/`Deserialize` on the OCPP container |
-| `full` | everything except the OpenSSL backends |
+| `full` | the whole library except the OpenSSL backends |
+| `cli` | the `ocmf` command-line tool, for `cargo install ocmf --features cli`. Not in `full`, so a library build never compiles an argument parser |
 
 Curves are separate features so an embedded verifier that only sees secp256r1
 carries one field implementation. CI runs the test suite under five feature

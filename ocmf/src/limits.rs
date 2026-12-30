@@ -1,14 +1,9 @@
 //! Bounds on what a piece of input may cost to read.
 //!
-//! The defaults come from measurement, not from taste. Across the 256 records
-//! of the S.A.F.E. Transparenzsoftware corpus the largest payload section is
-//! 932 bytes and the largest reading count is 6, so every default here leaves
-//! at least an order of magnitude of headroom while still bounding the worst
-//! case at something a charge controller can hold.
-//!
-//! A limit is never a truncation: exceeding one is a named
-//! [`ParseError`](crate::ParseError), so a caller always learns that a record
-//! was refused rather than silently shortened.
+//! The largest payload in the S.A.F.E. reference corpus is 932 bytes and the
+//! most readings in one record are 6; every default leaves at least ten times
+//! that. Exceeding a limit is a named [`ParseError`](crate::ParseError), never a
+//! shortened record.
 //!
 //! # Example
 //!

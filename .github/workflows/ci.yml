@@ -17,10 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The feature matrix is a correctness matrix: a test that only passes
-        # with every feature on is a test that does not know what it asserts.
         features:
-          - "full,backend-openssl"
+          - "cli,backend-openssl"
           - "full"
           - "std,verify,curves-pure"
           - "std,verify,curve-p256"
@@ -30,41 +28,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p ocmf --no-default-features --features "${{ matrix.features }}"
-      - run: cargo test --workspace --features "full,backend-openssl"
-        if: matrix.features == 'full,backend-openssl'
 
   targets:
     name: bare metal and the browser
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # `rust-toolchain.toml` decides the toolchain, its components and its
-      # targets — it overrides `rustup default`, so anything asked of the
-      # action here would be installed into a channel this job never uses.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The embedded promise is a CI job, not a sentence in the README.
       - run: |
           cargo build -p ocmf --no-default-features \
             --features alloc,verify,curve-p256,curve-bp256,curve-bp384,sign,session,ocpp \
             --target thumbv7em-none-eabihf
-      # And the browser one. It builds only because nothing here asks for
-      # randomness: `std` deliberately leaves `ecdsa/std` off, which is what
-      # would otherwise drag `getrandom` in and demand a JS backend feature.
       - run: cargo build -p ocmf --features full --target wasm32-unknown-unknown
-      - run: cargo test -p ocmf --no-default-features --features std
 
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # `rust-toolchain.toml` decides the toolchain, its components and its
-      # targets — it overrides `rustup default`, so anything asked of the
-      # action here would be installed into a channel this job never uses.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --features "full,backend-openssl"
+      - run: cargo clippy --workspace --all-targets --features "cli,backend-openssl"
       - run: cargo doc --no-deps -p ocmf --features full
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -80,14 +65,10 @@ jobs:
       - run: cargo xtask no-floats
       - run: cargo xtask corpus-report
       - run: cargo xtask deps
-      # The published conformance suite must be exactly what the generator
-      # produces: a hand-edited suite is a suite nobody can trust.
+      # The published suite is exactly what the generator produces.
       - run: cargo xtask conformance-gen
       - run: git diff --exit-code conformance/suite.json
-      # And this implementation must pass the suite it publishes.
-      - run: cargo run -p ocmf-cli -- conformance conformance/suite.json
-      # The specification is a living document with no release tags; fetch it
-      # and check that every value in its tables exists in the code.
+      - run: cargo run -p ocmf --features cli,backend-openssl -- conformance conformance/suite.json
       - run: cargo xtask spec-sync
         continue-on-error: true   # upstream drift is a PR, not a red build
       - run: cargo xtask spec-coverage
@@ -99,10 +80,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Not a performance gate — a compile gate. A benchmark that stops
-      # building is a budget nobody is measuring. `--bench parse` names divan's
-      # target: a bare `cargo bench` also runs the libtest harnesses, and
-      # `--sample-count` is divan's flag, not theirs.
+      # A compile gate. `--sample-count` is divan's flag, so name its target.
       - run: cargo bench -p ocmf --features "full,backend-openssl" --bench parse -- --sample-count 1
 
   semver:
@@ -110,8 +88,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Against the version on crates.io. A breaking change is allowed and has
+      # to come with the version bump that says so.
       - uses: obi1kenobi/cargo-semver-checks-action@v2
-        continue-on-error: true   # nothing is published yet; this is a dry run
+        with:
+          package: ocmf
+          feature-group: only-explicit-features
+          features: full
 
   msrv:
     name: MSRV 1.88
@@ -120,16 +103,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
-      # `rust-toolchain.toml` beats `rustup default`, so the toolchain has to be
-      # named on the command line — a bare `cargo check` here silently checks
-      # the pinned channel instead, and the gate proves nothing. The assertion
-      # is there so that stops being a comment nobody rereads.
+      # `rust-toolchain.toml` beats `rustup default`, so name the toolchain.
       - name: the compiler in use really is 1.88
         run: cargo +1.88.0 --version | tee /dev/stderr | grep -q ' 1\.88'
-      - run: cargo +1.88.0 check -p ocmf --features full
+      - run: cargo +1.88.0 check -p ocmf --features cli
 
   deny:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # `--workspace --all-features`: without them an optional dependency with
+      # an advisory passes unseen. The fuzz targets have a lock of their own.
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --workspace --all-features
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: fuzz/Cargo.toml
+          arguments: --all-features
+          command: check advisories

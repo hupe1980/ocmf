@@ -1,12 +1,5 @@
-//! Runs the published conformance suite against this crate.
-//!
-//! `conformance/suite.json` is meant to be run by *any* OCMF implementation —
-//! see `conformance/README.md`. Running it here is the least this crate can do:
-//! a suite its own author cannot pass is not a suite.
-//!
-//! It is also the regression test with the widest reach. Every value of every
-//! closed table, every departure real meters make, every algorithm, and every
-//! record that must be refused, in one file that a human can read.
+//! Runs the published conformance suite, `conformance/suite.json`, against this
+//! crate.
 
 use std::collections::BTreeSet;
 
@@ -300,13 +293,6 @@ fn the_suite_exercises_every_deviation_this_crate_can_report() {
     // Driven by `DeviationKind::ALL` rather than a list kept by hand: a kind
     // with no case is a rule nobody checks, and a hand-kept list is a list that
     // silently stops covering the newest kind.
-    // The one exemption, and it is about the *runner* rather than the record:
-    // `ReadingsTruncated` fires when a record holds more readings than the
-    // caller's `Limits` allows, so a case for it would pin one implementation's
-    // configuration rather than the format. The default bound is 4096 and the
-    // largest record ever measured carries six.
-    const CONFIGURATION_DEPENDENT: [&str; 1] = ["ReadingsTruncated"];
-
     let seen: BTreeSet<String> = parse_suite(&suite_or_skip!())
         .into_iter()
         .flat_map(|c| c.deviations)
@@ -315,7 +301,6 @@ fn the_suite_exercises_every_deviation_this_crate_can_report() {
         .iter()
         .map(|k| k.name())
         .filter(|n| !seen.contains(*n))
-        .filter(|n| !CONFIGURATION_DEPENDENT.contains(n))
         .collect();
     assert!(
         missing.is_empty(),

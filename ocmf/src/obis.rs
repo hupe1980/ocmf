@@ -14,18 +14,11 @@
 //! | `1-b:2.8.e` | 3 |
 //! | `1-0:2.8.0`, `1-0:2.8.0.FF`, `1-0:98.8.0.FF`, `01-00:00.08.06.FF` | 2 each |
 //!
-//! Lower-case medium letters, one- and two-digit groups, and three different
-//! spellings of the tariff separator (`*`, `.`, and nothing at all). A parser
-//! that insists on the table's form rejects every real record.
+//! A parser that insists on the table's form rejects every real record.
 //!
-//! # The radix the specification does not settle
-//!
-//! `[OCMF Tab. 25]` says the codes are hexadecimal, and `B1` can only be hex.
-//! But `1-0:98.8.0.FF` is a decimal-flavoured code from IEC 62056-6-1, and
-//! `*198` cannot be a hex byte at all. There is no rule in the specification
-//! that tells the two apart, so this type does not invent one: groups are kept
-//! as text, compared case-insensitively without leading zeros, and semantic
-//! questions are answered from the set of codes OCMF and IEC actually define.
+//! The field mixes hexadecimal (`B1`) and decimal (`*198`) groups and no rule
+//! tells them apart, so no radix is assumed: groups are kept as text and compared
+//! case-insensitively without leading zeros.
 //!
 //! # Example
 //!

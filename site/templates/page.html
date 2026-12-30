@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 
 {% block head %}
-  {% set t = page.title %}
+  {% set t = page.extra.seo_title | default(value=page.title) %}
   {% set d = page.description %}
   {% set u = page.permalink %}
   {% set is_article = true %}
+  {% set noindex = false %}
   {% include "partials/head.html" %}
 {% endblock %}
 

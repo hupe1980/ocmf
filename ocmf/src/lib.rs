@@ -1,27 +1,21 @@
-//! The Open Charge Metering Format (OCMF), read without disturbing the bytes
-//! its signature covers.
+//! Read, verify and sign Open Charge Metering Format (OCMF) records: the signed
+//! meter readings of EV charging stations.
 //!
-//! OCMF is the container a certified meter in an EV charging station puts a
-//! reading into and signs, so that a driver can check months later that the
-//! kilowatt-hours on the invoice are the kilowatt-hours the meter measured. One
-//! record is one line of text:
+//! A certified meter signs each reading, so that a driver can check later that
+//! the kilowatt-hours on the invoice are the ones it measured. One record is one
+//! line of text:
 //!
 //! ```text
 //! OCMF|{…payload JSON…}|{…signature JSON…}
 //! ```
 //!
-//! # The rule everything else follows from
+//! # The signed bytes are never rebuilt
 //!
-//! The signature is ECDSA over SHA-256 of **the payload section exactly as it
-//! was written**. `[OCMF §JSON based OCMF Format]` is explicit: "between signing
-//! and validation, the payload section must not be manipulated (removing and
-//! adding white spaces), otherwise positive validation is not possible".
-//!
-//! A parser that deserialises into a struct and re-serialises to verify has
-//! already lost — key order, whitespace, number formatting and Unicode escapes
-//! are all free to change, and every one of them changes the hash. So
-//! [`Record::signed_bytes`] returns a slice of the input, and there is no API
-//! anywhere in this crate that produces signable bytes from a typed value.
+//! The signature is ECDSA over SHA-256 of the payload section **exactly as it was
+//! written**. Reading into a struct and serialising it again changes key order,
+//! whitespace, number formatting or escapes, and with them the hash. So
+//! [`Record::signed_bytes`] is a slice of the input, and nothing in this crate
+//! produces signable bytes from a typed value.
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn core::error::Error>> {
@@ -39,23 +33,12 @@
 //! # Ok(()) }
 //! ```
 //!
-//! # What real records look like
+//! # Departures are reported
 //!
-//! This crate was written from the specification *and* from every OCMF record
-//! in the S.A.F.E. reference corpus — 256 records, 705 readings, measured. The
-//! specification and the field diverge, a lot:
-//!
-//! - 89 % of records omit `MS`, which `[OCMF Tab. 3]` marks `1..1`.
-//! - 29 % of readings omit `TM`, relying on carry-forward from the reading
-//!   before them.
-//! - 23 readings write `RV` as a JSON *string*, with leading zeros.
-//! - Two records carry a bare 64-byte `r‖s` signature and a public key with no
-//!   SEC1 prefix and no `SubjectPublicKeyInfo`. One of them verifies —
-//!   and no other implementation, including the reference verifier that ships
-//!   it as test data, can check it.
-//!
-//! So parsing runs in a [`Profile`], and every departure from the specification
-//! becomes a [`Deviation`] with a citation rather than an error or a silence:
+//! Most real records break the specification somewhere: 89 % of the 256 records
+//! in the S.A.F.E. reference corpus omit `MS`, which `[OCMF Tab. 3]` marks
+//! mandatory. Parsing runs in a [`Profile`], and every departure becomes a
+//! [`Deviation`] with a citation:
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn core::error::Error>> {
@@ -77,17 +60,13 @@
 //! | Were records removed from the session? | [`mod@session`] |
 //! | May these values be billed? | not here: that is law, tariffs and a key registry |
 //!
-//! Conflating the four is how a "verified" charging session turns out to be a
-//! signed fragment of a session somebody edited.
+//! # `no_std`
 //!
-//! # No I/O, no clock, no randomness, no unsafe
-//!
-//! `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`. Nothing here opens a
-//! socket, reads a file or asks the time — every instant is an argument — so a
-//! fleet's worth of verification is a deterministic unit test, and a dispute
-//! from four years ago replays exactly as it happened. Signing is RFC 6979
-//! deterministic and verification is arithmetic over public data, so the crate
-//! builds for `thumbv7em-none-eabihf` and `wasm32-unknown-unknown` alike.
+//! `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`, no I/O, no clock and no
+//! randomness. It builds for `thumbv7em-none-eabihf` and
+//! `wasm32-unknown-unknown`. The [feature
+//! guide](https://hupe1980.github.io/ocmf/docs/feature-flags/) lists the Cargo
+//! features; the default build verifies and signs secp256r1.
 
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]

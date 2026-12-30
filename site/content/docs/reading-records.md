@@ -1,7 +1,10 @@
 +++
 title = "Reading records"
-description = "The payload: fields, readings, carry-forward resolution, OBIS codes, exact decimals and the welded timestamp field."
+description = "The OCMF payload in Rust: fields, readings, carry-forward, OBIS codes, exact decimals and the time field with its clock status."
 weight = 3
+
+[extra]
+seo_title = "Reading OCMF records: fields, readings, OBIS"
 +++
 
 ## The shape of a payload
@@ -50,6 +53,10 @@ Rules that affect billing:
   only an error, so it stays `None`.
 - **`RI` and `RU` carry as a group**, together or not at all.
 - **Carry-forward never crosses a record boundary.**
+- **Only an omitted field is inherited.** `"ST":null` is not an omission: the
+  reading says something about its meter state that nobody can read. The field
+  stays empty, `Reading::doubtful()` names it, and the reading is not billable.
+  The same goes for a field written twice.
 
 ## Registers
 
@@ -63,7 +70,7 @@ for series in record.payload().by_register() {
     println!("{}", series.obis);          // canonical OBIS form
     series.begin();                        // the reading marked TX = B
     series.end();                          // …or any of the five endings
-    series.delta();                        // end − begin, exact, same unit only
+    series.delta();                        // end − begin, exact; None unless there is one of each, in one unit
 }
 ```
 
@@ -101,7 +108,8 @@ assumed, since the field mixes hexadecimal (`B1`) and decimal (`*198`) groups.
 
 A reading states its own precision: `2935.600` has three valid decimal places,
 and the specification forbids transforming the representation. Every number is
-an exact decimal parsed from the token's text, with that text kept alongside:
+an exact decimal parsed from the token's text, exponent included, with that text
+kept alongside. A number no exact decimal can hold is reported and never rounded:
 
 ```rust
 let rv = reading.value().unwrap();
@@ -140,7 +148,7 @@ separator — are parsed and reported.
 The specification names no strict JSON profile, so the reader:
 
 - **keeps every value's source span** — nothing is normalised;
-- **reports duplicate keys** (`DuplicateKey`) rather than silently choosing one,
-  since parsers disagree on `{"RV":1,…,"RV":2}`;
+- **reports duplicate keys** (`DuplicateKey`, a breach) rather than silently
+  choosing one, since parsers disagree on `{"RV":1,…,"RV":2}`;
 - **keeps unknown keys at every level**, in order and verbatim — including
   vendor extensions inside `RD` reading objects.

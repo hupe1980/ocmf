@@ -2,6 +2,9 @@
 title = "Getting started"
 description = "Install the ocmf crate or the command-line tool, parse your first record, and check a signature."
 weight = 1
+
+[extra]
+seo_title = "Getting started: parse and verify OCMF in Rust"
 +++
 
 ## Install
@@ -16,13 +19,13 @@ $ cargo add ocmf --features full
 $ cargo add ocmf --features full,backend-openssl
 ```
 
-The command-line tool is a separate crate. Install it with Homebrew, download a
-self-contained binary from the [releases](https://github.com/hupe1980/ocmf/releases),
-or build it:
+The command-line tool is the same crate with the `cli` feature. Install it with
+Homebrew, download a self-contained binary from the
+[releases](https://github.com/hupe1980/ocmf/releases), or build it:
 
 ```console
 $ brew install hupe1980/tap/ocmf
-$ cargo install ocmf-cli
+$ cargo install ocmf --features cli
 ```
 
 The library needs Rust 1.88 or newer. It is `#![no_std]` with `alloc`,
@@ -101,6 +104,6 @@ $ ocmf session start.ocmf end.ocmf
 $ ocmf curves                   # what this build can check
 ```
 
-Every command accepts a single record, a file with one record per line, a
-S.A.F.E. transparency XML container, or `-` for standard input. The full list is
+Every command that takes records accepts a file of records, a S.A.F.E.
+transparency XML container, or `-` for standard input. The full list is
 in the [CLI reference](@/docs/cli.md).

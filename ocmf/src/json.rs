@@ -1,26 +1,16 @@
 //! A borrowed, span-tracking JSON reader.
 //!
-//! # Why not `serde_json`
+//! OCMF signs the payload *as written*, and the specification names no strict
+//! JSON profile. That rules out reading into a struct:
 //!
-//! OCMF signs the payload section *as written*, and the specification names no
-//! JSON profile at all: its References section cites a web page rather than
-//! RFC 8259. Three consequences follow, and together they rule out a
-//! deserialise-into-a-struct reader:
+//! 1. **Every value keeps its source span.** `2935.600` states three valid
+//!    decimal places, and whitespace is part of what was signed.
+//! 2. **Duplicate keys are visible.** Parsers disagree on `{"RV":1,…,"RV":2}`.
+//! 3. **Unknown keys survive.** Vendor extensions sit inside the signature, some
+//!    of them inside `RD` objects.
 //!
-//! 1. **Every value must keep its exact source span.** `2935.600` states three
-//!    valid decimal places; `RV` may arrive as a JSON string; whitespace inside
-//!    the payload is lawful and load-bearing. Nothing may be normalised.
-//! 2. **Duplicate keys must be visible.** `{"RV":1,…,"RV":2}` is well-formed
-//!    under json.org, and different parsers resolve it differently — one signed
-//!    record, two lawful readings of what was measured. A reader that silently
-//!    keeps the last has already made a billing decision.
-//! 3. **Unknown keys must survive.** Vendor extensions sit *inside the
-//!    signature*, and in the field they appear inside `RD` objects, where the
-//!    specification never granted a namespace.
-//!
-//! So this reader is lenient by construction and opinionated about reporting:
-//! it accepts what real stations emit, and records every departure from RFC
-//! 8259 as a [`Deviation`] for the caller to judge.
+//! The reader accepts what real stations emit and records every departure from
+//! RFC 8259 as a [`Deviation`].
 //!
 //! # Example
 //!
@@ -60,7 +50,7 @@ pub type Span = core::ops::Range<usize>;
 
 /// A JSON string as it appeared, plus the means to read what it means.
 ///
-/// The two are different values: `"kWh"` and `"kWh"` are the same string
+/// The two are different values: `"kWh"` and `"\u006bWh"` are the same string
 /// and different bytes. Comparison uses [`Self::decode`]; reproduction uses the
 /// original span.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +108,7 @@ impl<'a> RawStr<'a> {
                     let hi = take_hex4(&mut chars);
                     let ch = match hi {
                         Some(hi @ 0xD800..=0xDBFF) => {
-                            // A surrogate pair: `😀`.
+                            // A surrogate pair: `\ud83d\ude00` is `😀`.
                             let mut peek = chars.clone();
                             let lo = (peek.next() == Some('\\') && peek.next() == Some('u'))
                                 .then(|| take_hex4(&mut peek))
@@ -359,11 +349,6 @@ impl<'a> Object<'a> {
 
 /// Parses a whole JSON document, leniently.
 ///
-/// Exposed because a caller who has a [`Payload`](crate::Payload) in hand often
-/// wants to look at the JSON underneath it — at a vendor extension, or at the
-/// exact text of a value — and because the same reader that will not disturb an
-/// OCMF payload will not disturb anything else either.
-///
 /// # Errors
 ///
 /// [`ParseError::Json`] for malformed input, [`ParseError::LimitExceeded`] for
@@ -482,16 +467,12 @@ impl<'a> Parser<'a, '_> {
                 }
                 Some(b'\\') => {
                     escaped = true;
-                    self.report_escape();
-                    self.pos += 1;
-                    // The escaped character may be multi-byte (`\\ü` occurs in
-                    // free-text fields). Advancing one *byte* would leave the
-                    // cursor inside a UTF-8 sequence and desynchronise the
-                    // rest of the scan.
-                    let Some(b) = self.peek() else {
+                    let len = self.escape_len();
+                    if len == 0 {
+                        self.pos += 1;
                         return Err(self.err("an escape sequence"));
-                    };
-                    self.pos += utf8_len(b);
+                    }
+                    self.pos += len;
                 }
                 Some(c) if c < 0x20 => {
                     // RFC 8259 forbids a raw control character in a string.
@@ -510,38 +491,41 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// Reports an escape sequence RFC 8259 does not define, or a `\u` that is
-    /// not four hexadecimal digits or is an unpaired surrogate.
+    /// The length of the escape at the cursor, 0 when the input ends inside it.
     ///
-    /// json.org — the JSON reference OCMF actually cites — is no clearer here
-    /// than RFC 8259 is generous, and implementations disagree: `serde_json`
-    /// refuses the record, Gson takes the character after the backslash. This
-    /// reader takes the character and says so, because a record two conforming
-    /// parsers read differently is the exact shape of a billing dispute.
-    fn report_escape(&mut self) {
+    /// Reports a sequence RFC 8259 does not define, or a `\u` that is not four
+    /// hexadecimal digits or is an unpaired surrogate. A surrogate *pair* is one
+    /// escape of twelve bytes.
+    fn escape_len(&mut self) -> usize {
         let at = self.pos;
         let rest = &self.src[at + 1..];
-        let ok = match rest.as_bytes().first() {
-            Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => true,
-            Some(b'u') => match hex4(&rest[1..]) {
+        let Some(&first) = rest.as_bytes().first() else {
+            return 0;
+        };
+        let lawful = match first {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(2),
+            b'u' => match hex4(&rest[1..]) {
                 // A high surrogate is lawful only when a low one follows it;
                 // a lone low surrogate never is, and four characters that are
                 // not hexadecimal are not an escape at all.
-                Some(0xD800..=0xDBFF) => {
-                    rest.get(5..7) == Some("\\u")
-                        && matches!(hex4(&rest[7..]), Some(0xDC00..=0xDFFF))
-                }
-                Some(0xDC00..=0xDFFF) | None => false,
-                Some(_) => true,
+                Some(0xD800..=0xDBFF) => (rest.get(5..7) == Some("\\u")
+                    && matches!(hex4(&rest[7..]), Some(0xDC00..=0xDFFF)))
+                .then_some(12),
+                Some(0xDC00..=0xDFFF) | None => None,
+                Some(_) => Some(6),
             },
-            _ => false,
+            _ => None,
         };
-        if !ok {
+        lawful.unwrap_or_else(|| {
             self.dev.push(Deviation::new(
                 DeviationKind::InvalidStringEscape,
                 Location::at(at),
             ));
-        }
+            // The escaped character may be multi-byte (`\\ü` occurs in
+            // free-text fields). Advancing one *byte* would leave the cursor
+            // inside a UTF-8 sequence and desynchronise the rest of the scan.
+            1 + utf8_len(first)
+        })
     }
 
     fn number(&mut self) -> Result<RawNumber<'a>, ParseError> {
@@ -756,18 +740,30 @@ mod tests {
 
     #[test]
     fn escapes_decode_but_the_raw_text_survives() {
-        let (v, _) = parse(r#"{"RU":"kWh"}"#);
+        let (v, _) = parse(r#"{"RU":"\u006bWh"}"#);
         let s = v.as_object().unwrap().get("RU").unwrap().as_str().unwrap();
         assert_eq!(s.decode(), "kWh");
-        assert_eq!(s.as_raw(), r"kWh");
+        assert_eq!(s.as_raw(), r"\u006bWh");
         assert!(s.equals("kWh"));
     }
 
     #[test]
     fn surrogate_pairs_decode() {
-        let (v, _) = parse(r#"{"GI":"😀"}"#);
+        let (v, dev) = parse(r#"{"GI":"a\ud83d\ude00b"}"#);
         let s = v.as_object().unwrap().get("GI").unwrap().as_str().unwrap();
-        assert_eq!(s.decode(), "😀");
+        assert_eq!(s.decode(), "a😀b");
+        assert!(dev.is_empty(), "a pair is one lawful escape: {dev:?}");
+
+        // Either half alone is not, and is reported once.
+        for lone in [
+            r#"{"GI":"\ud83d"}"#,
+            r#"{"GI":"\ude00"}"#,
+            r#"{"GI":"\ude00\n"}"#,
+        ] {
+            let (_, dev) = parse(lone);
+            assert_eq!(dev.len(), 1, "{lone}: {dev:?}");
+            assert_eq!(dev[0].kind, DeviationKind::InvalidStringEscape);
+        }
     }
 
     #[test]

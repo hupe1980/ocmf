@@ -1,10 +1,8 @@
-//! Public keys, in the five shapes they actually arrive in.
+//! Public keys, in the seven shapes they arrive in.
 //!
-//! OCMF deliberately does not carry the public key: it is bound to the charge
-//! point out of band `[OCMF §Relation of Serial Numbers, Charge Point and
-//! Public Key]`. So a key reaches a verifier from a transparency XML file, an
-//! OCPP `SignedMeterValueType`, a `BNetzA` register entry or a label on the
-//! station — and each of those spells it differently:
+//! OCMF does not carry the public key; it reaches a verifier out of band
+//! `[OCMF §Relation of Serial Numbers, Charge Point and Public Key]`, and every
+//! source spells it differently:
 //!
 //! | Shape | Where it comes from |
 //! |---|---|
@@ -13,12 +11,11 @@
 //! | SEC1 uncompressed point `04‖X‖Y` | OCPP deployments, meter labels |
 //! | SEC1 compressed point `02\|03‖X` | rarer, but lawful |
 //! | **Bare `X‖Y`, no prefix, no wrapper** | 2 Isabellenhütte records in the reference corpus |
+//! | PEM, `BEGIN PUBLIC KEY` | what `openssl` writes |
 //! | `base64("oca:base16:asn1:…")` | `[OCA Signed Meter Values §3.2.2]`, February 2025 |
 //!
-//! The last two are why this is a parser and not a `Vec<u8>`. A bare `X‖Y` and
-//! a compressed point of a larger curve can have the same length, so where the
-//! bytes do not name a curve the record's own `SA` is used as the hint —
-//! and when the key *does* name one and the record disagrees, that is
+//! Where the bytes do not name a curve, the record's own `SA` is the hint. When
+//! the key does name one and the record disagrees, that is
 //! [`VerifyError::AlgorithmKeyMismatch`](crate::VerifyError::AlgorithmKeyMismatch),
 //! never a silent preference.
 //!
@@ -43,8 +40,6 @@
 //! );
 //!
 //! // And back out again, in the composition an OCPP `publicKey` field carries.
-//! // Base64 of `oca:base16:asn1:<hex SPKI>`, which is what an OCPP
-//! // `publicKey` field carries — and what nothing else surveyed reads.
 //! let composed = ocmf::encoding::base64_decode(&key.to_oca_base64()).unwrap();
 //! let composed = core::str::from_utf8(&composed)?;
 //! assert!(composed.starts_with("oca:base16:asn1:"));
@@ -173,7 +168,8 @@ impl PublicKey {
         Err(KeyError::Unrecognised { len: bytes.len() })
     }
 
-    /// Reads a key from text: hex, Base64, or an OCA composite string.
+    /// Reads a key from text: hex, Base64, PEM (`BEGIN PUBLIC KEY`), or an OCA
+    /// composite string.
     ///
     /// Whitespace is ignored everywhere, because real transparency files write
     /// keys as `3059 3013 0607 2A86 …`.
@@ -186,6 +182,9 @@ impl PublicKey {
         let trimmed = text.trim();
         if trimmed.starts_with("oca:") {
             return Self::from_oca(trimmed, hint);
+        }
+        if let Some(armoured) = trimmed.strip_prefix("-----BEGIN ") {
+            return Self::from_pem(armoured, hint);
         }
         if let Some(bytes) = hex_decode(trimmed) {
             return Self::from_bytes(&bytes, hint);
@@ -200,6 +199,18 @@ impl PublicKey {
             return Self::from_bytes(&bytes, hint);
         }
         Err(KeyError::NotEncoded)
+    }
+
+    /// Reads what follows `-----BEGIN `.
+    fn from_pem(rest: &str, hint: Option<Curve>) -> Result<Self, KeyError> {
+        let body = rest
+            .strip_prefix("PUBLIC KEY-----")
+            .ok_or(KeyError::Pem("the block is not a `PUBLIC KEY`"))?;
+        let (body, _) = body
+            .split_once("-----END PUBLIC KEY-----")
+            .ok_or(KeyError::Pem("the block is not closed"))?;
+        let bytes = base64_decode(body).ok_or(KeyError::Pem("the body is not Base64"))?;
+        Self::from_bytes(&bytes, hint)
     }
 
     /// Reads the OCA composite form `oca:<encoding>:<content-type>:<key>`
@@ -371,6 +382,30 @@ mod tests {
             let back = PublicKey::from_spki(&k.to_spki()).unwrap();
             assert_eq!(back.curve(), c);
             assert_eq!(back.sec1_bytes(), point);
+        }
+    }
+
+    #[test]
+    fn a_pem_key_reads_like_any_other_text() {
+        // What `openssl ec -pubout` prints, line-wrapped at 64 characters.
+        let spki = "3059301306072A8648CE3D020106082A8648CE3D030107034200043AEEB45C392357820A58FDFB0857BD77ADA31585C61C430531DFA53B440AFBFDD95AC887C658EA55260F808F55CA948DF235C2108A0D6DC7D4AB1A5E1A7955BE";
+        let key = PublicKey::from_text(spki, None).unwrap();
+        let body = crate::encoding::base64_encode(&key.to_spki());
+        let (a, b) = body.split_at(64);
+        let pem = alloc::format!(
+            "-----BEGIN PUBLIC KEY-----\r\n{a}\r\n{b}\r\n-----END PUBLIC KEY-----\n"
+        );
+        assert_eq!(PublicKey::from_text(&pem, None).unwrap(), key);
+
+        for bad in [
+            pem.replace("PUBLIC KEY", "EC PRIVATE KEY"),
+            pem.replace("-----END PUBLIC KEY-----", ""),
+            pem.replace(a, "!"),
+        ] {
+            assert!(
+                matches!(PublicKey::from_text(&bad, None), Err(KeyError::Pem(_))),
+                "{bad}"
+            );
         }
     }
 }

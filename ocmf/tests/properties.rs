@@ -160,6 +160,64 @@ proptest! {
         let _ = Record::parse_with(&input, Profile::Reference, &Limits::UNLIMITED);
     }
 
+    /// A container gives back the text that went in, or refuses it by name.
+    #[test]
+    #[cfg(feature = "xml")]
+    fn a_container_is_the_identity_or_an_error(text in any::<String>(), id in any::<String>()) {
+        use ocmf::xml::{ValueEntry, Values, XmlError};
+        let values = Values {
+            entries: vec![ValueEntry {
+                transaction_id: Some(id.clone()),
+                signed_data: text.clone(),
+                public_key: Some(text.clone()),
+                ..ValueEntry::default()
+            }],
+        };
+        match values.to_xml() {
+            Ok(xml) => prop_assert_eq!(Values::parse(&xml).unwrap(), values),
+            Err(XmlError::Unrepresentable { character }) => {
+                prop_assert!(text.contains(character) || id.contains(character));
+            }
+            Err(e) => prop_assert!(false, "{}", e),
+        }
+    }
+
+    /// A container cut short anywhere is refused: a download that stopped must
+    /// not read as a file with fewer records in it.
+    #[test]
+    #[cfg(feature = "xml")]
+    fn a_container_cut_short_is_refused(cut in any::<prop::sample::Index>()) {
+        const FILE: &str = "<values><value transactionId=\"1\"><signedData format=\"OCMF\">A&amp;B</signedData><publicKey>00</publicKey></value><value><signedData>C</signedData></value></values>";
+        prop_assert!(ocmf::xml::Values::parse(FILE).is_ok());
+        prop_assert!(ocmf::xml::Values::parse(&FILE[..cut.index(FILE.len())]).is_err());
+    }
+
+    /// Session and register arithmetic is total over the whole number range,
+    /// and a total is the exact difference or it is absent.
+    #[test]
+    #[cfg(feature = "session")]
+    fn session_arithmetic_is_total(
+        begin in any::<i128>(), end in any::<i128>(),
+        scales in (0u32..=28, 0u32..=28),
+        units in (any::<bool>(), any::<bool>()),
+    ) {
+        let number = |m: i128, scale| Decimal::try_from_i128_with_scale(m >> 32, scale).unwrap_or(Decimal::MAX);
+        let (begin, end) = (number(begin, scales.0), number(end, scales.1));
+        let unit = |wh| if wh { "Wh" } else { "kWh" };
+        let text = format!(
+            r#"OCMF|{{"FV":"1.0","PG":"T1","MS":"M","IS":false,"IF":[],"IT":"NONE","RD":[{{"TM":"2024-03-01T08:00:00,000+0100 S","TX":"B","RV":{begin},"RI":"01-00:B1.08.00*FF","RU":"{}","ST":"G"}},{{"TX":"E","RV":{end},"RU":"{}"}}]}}|{{"SD":"00"}}"#,
+            unit(units.0), unit(units.1),
+        );
+        let record = Record::parse(&text).unwrap();
+        let _ = record.payload().by_register()[0].delta();
+        let report = ocmf::session::validate(&[record]);
+        for total in report.totals() {
+            prop_assert_eq!(units.0, units.1);
+            prop_assert_eq!(total.begin.checked_add(total.delta), Some(total.end));
+        }
+        prop_assert!(!report.is_clean() || report.totals().len() == 1);
+    }
+
     /// Parsing never panics on a *plausible* record either — the fuzzer-shaped
     /// input above rarely gets past the header.
     #[test]

@@ -44,6 +44,9 @@ target
 /specs/
 /.specify/
 /.claude/
+
+# Reports for other projects, until the maintainer files them.
+/FEEDBACK_*.md
 .DS_Store
 
 # Zola build output

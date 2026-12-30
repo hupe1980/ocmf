@@ -755,6 +755,30 @@
    "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": [], "readings": 1, "billable_readings": 1 }
   },
   {
+   "id": "table/surrogate-pair-escape",
+   "group": "table",
+   "description": "GI with a character outside the BMP as a \\uXXXX pair, as RFC 8259 §7 has it",
+   "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf \\ud83d\\udd0c conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"3045022100AE3395BE6F43028B9B78CF56828F0AF5C9877CFDD7C037FF82DAC029FE52B2E402202D8C6FB5D389FA852F6AE8D23F1012F261536ECC0E4C5F47338F64FD8B70FCA8\"}",
+   "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": [], "readings": 1, "billable_readings": 1 }
+  },
+  {
+   "id": "table/number-with-exponent",
+   "group": "table",
+   "description": "RV = 1.5e2, which RFC 8259 §6 allows: 150, exactly",
+   "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":1.5e2,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"3045022100C5A3F1C1268BE0FA9B8916786394C146F668CE66938ACB7A1222816F8A2B510902203E62B64C9C6F012B6C9DFB1ED77E129059A541A931F10E799B9B43A31F9C0BC7\"}",
+   "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": [], "readings": 1, "billable_readings": 1 }
+  },
+  {
+   "id": "table/two-registers",
+   "group": "table",
+   "description": "an import and an export register, each with one begin and one end [OCMF Tab. 25]",
+   "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"EF\":\"\",\"ST\":\"G\"},{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":4.405,\"RI\":\"01-00:C1.08.00*FF\",\"RU\":\"kWh\",\"EF\":\"\",\"ST\":\"G\"},{\"TM\":\"2024-03-01T09:30:00,000+0100 S\",\"TX\":\"E\",\"RV\":129.500,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"EF\":\"\",\"ST\":\"G\"},{\"TM\":\"2024-03-01T09:30:00,000+0100 S\",\"TX\":\"E\",\"RV\":4.500,\"RI\":\"01-00:C1.08.00*FF\",\"RU\":\"kWh\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"304402206A03D3E3659A511C5D635C3BC9FD7A9C2874701F979B0A46E93BBD5F65A81B9002201838C4ECE2924B760CF849386F38AECE32996DECDBB2F22188BA1B83992015D0\"}",
+   "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": [], "readings": 4, "billable_readings": 4 }
+  },
+  {
    "id": "deviation/meter-serial-missing",
    "group": "deviation",
    "description": "MS absent, as 89 % of real records have it [OCMF Tab. 3]",
@@ -864,7 +888,23 @@
    "description": "the same key twice in one object — undefined by the spec's JSON reference",
    "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":1,\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"3045022100B7BF417340939CC9CE6A4A4F6928C680F36BC50DF55535BADA2813B40CCD9E8402206B60F18EC3A7253643FD4723864C2642309957359A338DACC12F1231D0182CDC\"}",
    "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["DuplicateKey"], "readings": 1, "billable_readings": 0 }
+  },
+  {
+   "id": "deviation/duplicate-key-top-level",
+   "group": "deviation",
+   "description": "PG twice: two readers may put the record in two places of the sequence",
+   "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"PG\":\"T2\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"304402203D30F033E8954C44955F4B1322E15760501A79B59E7F6343981E079FA3BA003502202E97357D711FF9746823C99B4CFB96EC70DEA1D52722102D96D134DBD11603BC\"}",
+   "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
    "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["DuplicateKey"], "readings": 1, "billable_readings": 1 }
+  },
+  {
+   "id": "deviation/unreadable-field-is-not-inherited",
+   "group": "deviation",
+   "description": "the second reading writes ST as null: it says something, and not what the first said",
+   "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"},{\"TM\":\"2024-03-01T09:30:00,000+0100 S\",\"TX\":\"E\",\"RV\":129.500,\"ST\":null}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"3045022100DBF5E0663135F5522812607C49B85D7545BFBF6D94DE5756591D6728BA0A952202202DC7E401AA1C5CF5ECF1DF39760005F5D6BABBADD2BC71F694C2CA98AB312702\"}",
+   "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["CarriedForwardMandatoryField", "MandatoryReadingFieldMissing", "FieldTypeMismatch"], "readings": 2, "billable_readings": 1 }
   },
   {
    "id": "deviation/non-canonical-number",
@@ -1072,7 +1112,7 @@
    "description": "TM that is not a timestamp: the reading loses its clock, not the record its signature",
    "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"yesterday afternoon\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"01-00:B1.08.00*FF\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"3045022100D838DB4322E912083834C542A9C687E5611DCDB92575B68CE0CF3F76F411A3D50220075911F57CB1A5C491ABF8B7947D0A20D1F9882C257D08DA1BB4DB6C0BFC4AEA\"}",
    "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
-   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["MandatoryReadingFieldMissing", "TimeStatusMissing", "TimeMalformed"], "readings": 1, "billable_readings": 1 }
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["MandatoryReadingFieldMissing", "TimeStatusMissing", "TimeMalformed"], "readings": 1, "billable_readings": 0 }
   },
   {
    "id": "deviation/time-sub-second-digits",
@@ -1088,7 +1128,7 @@
    "description": "RI with no OBIS shape at all [OCMF Tab. 25]",
    "record": "OCMF|{\"FV\":\"1.3\",\"GI\":\"ocmf conformance\",\"GS\":\"CONF-1\",\"GV\":\"0.1.0\",\"PG\":\"T1\",\"MV\":\"ACME\",\"MM\":\"M-100\",\"MS\":\"1CONF00000001\",\"MF\":\"1.0\",\"IS\":true,\"IL\":\"VERIFIED\",\"IF\":[\"RFID_PLAIN\"],\"IT\":\"ISO14443\",\"ID\":\"1F2D3A4F5506C7\",\"RD\":[{\"TM\":\"2024-03-01T08:00:00,000+0100 S\",\"TX\":\"B\",\"RV\":100.000,\"RI\":\"not-an-obis-code\",\"RU\":\"kWh\",\"RT\":\"DC\",\"EF\":\"\",\"ST\":\"G\"}]}|{\"SA\":\"ECDSA-secp256r1-SHA256\",\"SD\":\"30440220274876D5446304D41ED76AD2C5391FA8EA4476B872C53CAF5C5024ABB3B5364402200E60F5B866E68EC1BE6C95CC140D42B198EBE8B18C1FF9C5E65E085735AFAB68\"}",
    "key": "3059301306072A8648CE3D020106082A8648CE3D030107034200040C901D423C831CA85E27C73C263BA132721BB9D7A84C4F0380B2A6756FD601331C8870234DEC878504C174144FA4B14B66A651691606D8173E55BD37E381569E",
-   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["ObisMalformed"], "readings": 1, "billable_readings": 1 }
+   "expect": { "parses": true, "round_trips": true, "verifies": true, "deviations": ["ObisMalformed"], "readings": 1, "billable_readings": 0 }
   },
   {
    "id": "deviation/number-unrepresentable",

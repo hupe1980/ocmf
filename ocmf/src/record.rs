@@ -2,38 +2,23 @@
 //!
 //! # Finding the sections
 //!
-//! `[OCMF §Sections]` separates the sections with `|` and says the character
-//! "is not allowed within the sections" — a rule the format states and cannot
-//! enforce, because `TT` is 250 characters of free text. Every implementation
-//! surveyed splits on every pipe and indexes the result, so a record with a
-//! pipe inside a tariff name is truncated mid-string, fails to parse, and the
-//! evidence is lost.
-//!
-//! This parser instead **scans the payload as a JSON value** to find where it
-//! really ends, then requires the next non-space byte to be the delimiter. Where
-//! no pipe hides inside a string the two approaches agree byte for byte; where
-//! one does, this one is right.
+//! `[OCMF §Sections]` separates the sections with `|` and forbids the character
+//! inside them, but `TT` is 250 characters of free text. So this parser scans the
+//! payload as a JSON value to find where it ends, then requires a delimiter.
+//! Splitting on every pipe would cut such a record in the middle of a string.
 //!
 //! # Structure is fatal; values are not
 //!
-//! [`Record::parse`] refuses a byte sequence that is not
-//! `OCMF|<JSON object>|<JSON object>` — anything else has no payload to be
-//! evidence *of*. Everything **inside** those objects is data: a missing `PG`,
-//! an `RD` that is not an array, a `TM` nobody can read, an `SA` naming an
-//! algorithm the table does not define. Each of those becomes a
-//! [`Deviation`] and leaves the typed view honest about what
-//! it does not know, because the record is the evidence a dispute turns on and
-//! one bad field is not a reason to lose it. A [`Profile`] decides whether the
-//! collection is fatal.
+//! [`Record::parse`] refuses what is not `OCMF|<JSON object>|<JSON object>`.
+//! Everything inside those objects is data: a missing `PG` or an unreadable `TM`
+//! becomes a [`Deviation`], so one bad field never costs the signature over the
+//! rest. A [`Profile`] decides whether the deviations are fatal.
 //!
 //! # The signed span
 //!
-//! [`Record::signed_bytes`] returns a slice of the input — never a
-//! reconstruction. Its bounds are *everything between the first delimiter and
-//! the one that ends the payload section*, including any whitespace that
-//! follows the delimiter, because that is what the reference implementation's
-//! `split("|")[1]` yields and bit-compatibility with the legally recognised
-//! verifier is not negotiable.
+//! [`Record::signed_bytes`] is a slice of the input: everything between the first
+//! delimiter and the one that ends the payload, whitespace included. The
+//! reference verifier's `split("|")[1]` yields the same bytes.
 //!
 //! # Example
 //!
@@ -187,7 +172,7 @@ impl<'a> Record<'a> {
             }
         };
 
-        let payload = Payload::from_object(payload_obj, limits, &mut dev);
+        let payload = Payload::from_object(payload_obj, limits, &mut dev)?;
         let signature = SignatureSection::from_object(signature_obj, &mut dev);
         // The payload sorts the deviations it found; the section scanner's own
         // and the signature section's arrive around them.

@@ -31,13 +31,15 @@ pub use tables::{
 };
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::deviation::{Deviation, DeviationKind, Location};
+use crate::error::ParseError;
 use crate::json::{Object, RawStr, Value};
 use crate::limits::Limits;
-use crate::number::Number;
+use crate::number::{Number, exact_difference};
 
 /// Which counter a `PG` value belongs to `[OCMF Tab. 2]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -229,7 +231,7 @@ pub struct RegisterSeries<'r, 'a> {
 }
 
 impl<'r, 'a> RegisterSeries<'r, 'a> {
-    /// The reading marked `TX = B`, if this register has one.
+    /// The first reading marked `TX = B`, if this register has one.
     #[must_use]
     pub fn begin(&self) -> Option<&'r Reading<'a>> {
         self.readings
@@ -238,8 +240,8 @@ impl<'r, 'a> RegisterSeries<'r, 'a> {
             .find(|r| r.transaction().is_some_and(TransactionMarker::is_begin))
     }
 
-    /// The reading marked with any of the five endings, if this register has
-    /// one.
+    /// The first reading marked with any of the five endings, if this register
+    /// has one.
     #[must_use]
     pub fn end(&self) -> Option<&'r Reading<'a>> {
         self.readings
@@ -248,19 +250,28 @@ impl<'r, 'a> RegisterSeries<'r, 'a> {
             .find(|r| r.transaction().is_some_and(TransactionMarker::is_end))
     }
 
-    /// The difference between the end and begin readings, when both exist,
-    /// carry values, and share a unit.
+    /// The difference between the end and begin readings, when there is exactly
+    /// one of each and they carry values, share a unit, and are exactly
+    /// representable apart.
     ///
     /// `None` is the honest answer for everything else — and note that this is
     /// arithmetic, not authorisation: it says nothing about whether the meter
     /// was healthy or the clock was synchronised.
     #[must_use]
     pub fn delta(&self) -> Option<rust_decimal::Decimal> {
-        let (b, e) = (self.begin()?, self.end()?);
+        let one = |is_marked: fn(TransactionMarker) -> bool| {
+            let mut marked = self
+                .readings
+                .iter()
+                .filter(|r| r.transaction().is_some_and(is_marked));
+            marked.next().filter(|_| marked.next().is_none())
+        };
+        let b = one(TransactionMarker::is_begin)?;
+        let e = one(TransactionMarker::is_end)?;
         if b.unit()? != e.unit()? {
             return None;
         }
-        Some(e.value()?.value() - b.value()?.value())
+        exact_difference(e.value()?.value(), b.value()?.value())
     }
 }
 
@@ -298,7 +309,7 @@ pub struct Payload<'a> {
 /// Its `OCMFVerificationParser` selects a reader for `version <= 1.3` after a
 /// `MAX_VERSION = 1.5` check, so 1.4 and 1.5 pass the bound and then match no
 /// reader (checked against `def928b`). Which of the two documents is right is
-/// not a question a Rust crate can settle — reporting the fact is (R7).
+/// not a question a Rust crate can settle — reporting the fact is.
 fn reference_verifier_reads(fv: &str) -> bool {
     let Some((major, minor)) = fv.split_once('.') else {
         return false;
@@ -318,7 +329,7 @@ type Scalar<'a> = (Cow<'a, str>, &'a str, usize);
 /// `<major>.<minor>` — `[OCMF Tab. 1]`'s shape for `FV`, with the third digit
 /// deliberately absent: "the revision … is not transmitted, since this does not
 /// change anything in the format itself".
-fn is_major_minor(v: &str) -> bool {
+pub(crate) fn is_major_minor(v: &str) -> bool {
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit());
     v.split_once('.')
         .is_some_and(|(major, minor)| digits(major) && digits(minor))
@@ -348,7 +359,7 @@ fn typed<'v, 'a, T>(
 /// Reports a value a closed table does not define.
 ///
 /// Every such type keeps the value verbatim and answers `false` to every
-/// predicate that could authorise money (D22). This is the other half of that
+/// predicate that could authorise money. This is the other half of that
 /// bargain: the caller is *told*.
 fn report_undefined_value(
     defined: bool,
@@ -473,17 +484,8 @@ impl<'a> Payload<'a> {
         &self.readings
     }
 
-    /// The payload's raw JSON — with one hole.
-    ///
-    /// `RD` is moved into [`Self::readings`] while parsing rather than copied,
-    /// so its member here is a `null` placeholder holding the array's original
-    /// span. Everything else is exactly as it was written. This exists to reach
-    /// vendor extensions at the top level; each reading's own JSON is on
-    /// [`Reading::object`].
-    ///
-    /// Reproduction never goes through here: that is
-    /// [`Record::payload_text`](crate::Record::payload_text), which is a slice
-    /// of the input.
+    /// The payload's raw JSON, for vendor extensions at the top level. `RD` is a
+    /// `null` placeholder here; each reading's own JSON is on [`Reading::object`].
     #[must_use]
     pub const fn object(&self) -> &Object<'a> {
         &self.object
@@ -532,12 +534,14 @@ impl<'a> Payload<'a> {
     #[must_use]
     pub fn by_register<'r>(&'r self) -> Vec<RegisterSeries<'r, 'a>> {
         let mut out: Vec<RegisterSeries<'r, 'a>> = Vec::new();
+        let mut index: BTreeMap<String, usize> = BTreeMap::new();
         for r in &self.readings {
             let Some(obis) = r.obis() else { continue };
             let key = obis.canonical();
-            if let Some(series) = out.iter_mut().find(|s| s.obis == key) {
-                series.readings.push(r);
+            if let Some(&at) = index.get(&key) {
+                out[at].readings.push(r);
             } else {
+                index.insert(key.clone(), out.len());
                 out.push(RegisterSeries {
                     obis: key,
                     readings: alloc::vec![r],
@@ -548,7 +552,11 @@ impl<'a> Payload<'a> {
     }
 
     #[allow(clippy::too_many_lines, reason = "one block per field of Tables 1-6")]
-    pub(crate) fn from_object(obj: Object<'a>, limits: &Limits, dev: &mut Vec<Deviation>) -> Self {
+    pub(crate) fn from_object(
+        obj: Object<'a>,
+        limits: &Limits,
+        dev: &mut Vec<Deviation>,
+    ) -> Result<Self, ParseError> {
         // `RD` is *moved* out of the payload object rather than copied: it
         // holds every reading, and deep-copying it to hand it on is most of
         // what a naive parser spends its time doing. What stays behind in
@@ -582,18 +590,12 @@ impl<'a> Payload<'a> {
         };
         let readings = match rd {
             None => Vec::new(),
-            Some(mut a) => {
-                // A limit is the one thing that still truncates rather than
-                // reports, because the point of it is to bound the work: the
-                // record is kept, the surplus readings are not, and the caller
-                // is told which limit bit.
+            Some(a) => {
                 if a.items.len() > limits.readings {
-                    dev.push(Deviation::with_value(
-                        DeviationKind::ReadingsTruncated,
-                        Location::named(a.span().start, "RD"),
-                        &alloc::format!("{} readings", a.items.len()),
-                    ));
-                    a.items.truncate(limits.readings);
+                    return Err(ParseError::LimitExceeded {
+                        limit: "readings",
+                        allowed: limits.readings,
+                    });
                 }
                 reading::parse_readings(a, dev)
             }
@@ -655,7 +657,7 @@ impl<'a> Payload<'a> {
             )),
             Some(v) if is_major_minor(v) => {
                 // The reference verifier dispatches on `version <= 1.3` and
-                // answers "not compatible" above it (R7). A record may lawfully
+                // answers "not compatible" above it. A record may lawfully
                 // say 1.4; the tool a driver runs will still refuse it.
                 if !reference_verifier_reads(v) {
                     dev.push(Deviation::with_value(
@@ -774,7 +776,7 @@ impl<'a> Payload<'a> {
             }),
         };
 
-        // `"ISO14443"` is a lawful spelling of `"ISO14443"`, so the table
+        // `"\u0049SO14443"` is a lawful spelling of `"ISO14443"`, so the table
         // is matched on the *decoded* value — and an escaped value that is not
         // in the table keeps its own text rather than being flattened to an
         // empty unknown, which is what a caller reading `IT` needs to see.
@@ -892,7 +894,7 @@ impl<'a> Payload<'a> {
         // order they appear in. A report that jumps about the record is a
         // report nobody reads twice.
         dev.sort_by_key(|d| d.at.offset);
-        this
+        Ok(this)
     }
 }
 
@@ -906,7 +908,7 @@ mod tests {
         let mut dev = vec![];
         let v = crate::json::parse_value(src, 0, &Limits::DEFAULT, &mut dev).unwrap();
         let o = v.as_object().expect("object").clone();
-        let p = Payload::from_object(o, &Limits::DEFAULT, &mut dev);
+        let p = Payload::from_object(o, &Limits::DEFAULT, &mut dev).unwrap();
         (p, dev)
     }
 
@@ -993,11 +995,26 @@ mod tests {
         let v = crate::json::parse_value(r#"{"FV":"1.0","RD":[]}"#, 0, &Limits::DEFAULT, &mut dev)
             .unwrap();
         let o = v.as_object().unwrap().clone();
-        let p = Payload::from_object(o, &Limits::DEFAULT, &mut dev);
+        let p = Payload::from_object(o, &Limits::DEFAULT, &mut dev).unwrap();
         assert!(p.pagination().is_none());
         assert!(
             dev.iter()
                 .any(|d| d.kind == DeviationKind::PaginationMissing)
+        );
+    }
+
+    #[test]
+    fn more_readings_than_the_limit_is_an_error_and_never_a_shorter_record() {
+        let text = alloc::format!(r"OCMF|{KEBA}|{{}}");
+        let err =
+            crate::Record::parse_with(&text, crate::Profile::Interop, &Limits::DEFAULT.readings(1))
+                .unwrap_err();
+        assert_eq!(
+            err,
+            ParseError::LimitExceeded {
+                limit: "readings",
+                allowed: 1
+            }
         );
     }
 

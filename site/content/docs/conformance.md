@@ -1,19 +1,22 @@
 +++
 title = "Conformance suite"
-description = "A published OCMF conformance suite: 163 records with stated expected outcomes, meant to be run by any implementation in any language."
+description = "168 OCMF records with stated expected outcomes, for testing any implementation in any language."
 weight = 10
+
+[extra]
+seo_title = "OCMF conformance suite"
 +++
 
 [`conformance/suite.json`](https://github.com/hupe1980/ocmf/tree/main/conformance)
-holds **163 OCMF records, each with a stated expected outcome**, for *any*
+holds **168 OCMF records, each with a stated expected outcome**, for *any*
 implementation to run. Nothing in it depends on Rust; the records are ordinary
 OCMF text. Table citations refer to OCMF revision 1.4.1 (specification commit
 `e0a26be`), which ships no conformance suite of its own.
 
 | Group | Cases | What it pins down |
 |---|---:|---|
-| `table/*` | 94 | One case per value of every closed table, plus the fiscal pagination context and two `\uXXXX`-escaped table values |
-| `deviation/*` | 55 | One per departure real meters make, and one per field a record can render unreadable |
+| `table/*` | 97 | One case per value of every closed table, plus the fiscal pagination context, `\uXXXX` escapes, a number with an exponent and a record with two registers |
+| `deviation/*` | 57 | One per departure real meters make, and one per field a record can render unreadable |
 | `curve/*` | 7 | One per algorithm, brainpool and secp192k1 included |
 | `reject/*` | 7 | Byte sequences that are not records at all, and a valid record with one digit changed |
 
@@ -35,7 +38,7 @@ OCMF text. Table citations refer to OCMF revision 1.4.1 (specification commit
         "verifies": true,                     // does the signature check out?
         "deviations": ["MeterSerialMissing"], // exactly these, in any order
         "readings": 2,                        // after carry-forward
-        "billable_readings": 0                // meter OK, no error flag, energy unit
+        "billable_readings": 0                // meter OK, no error flag, energy unit, no unreadable field
       }
     }
   ]
@@ -63,7 +66,7 @@ run the other five expectations.
 
 ```console
 $ ocmf conformance conformance/suite.json
-163 case(s): 163 passed, 0 failed, 0 skipped
+168 case(s): 168 passed, 0 failed, 0 skipped
 ```
 
 Against your own implementation: read `suite.json`, run each case, compare.
@@ -88,8 +91,10 @@ Besides the suite, the crate is tested against:
   Transparenzsoftware test resources: 256 records, 705 readings, eleven vendors,
   each with **OpenSSL's verdict** as the oracle rather than this crate's. The
   tests assert agreement on all 251 records that have a verdict.
+- **A record from a Carlo Gavazzi EM580**, signed on brainpoolP384r1, which no
+  record in that corpus is.
 - **Cross-curve vectors** — one record per algorithm, plus the secp256r1 record
   with a bare `X‖Y` key, a raw `r‖s` signature and a Base64 `SD`, all generated
   and verified with OpenSSL.
 - **Property tests** (round trip is the identity; one changed byte breaks the
-  signature; parsing is total), five fuzz targets, and unit tests.
+  signature; parsing is total), six fuzz targets, and unit tests.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Render the Homebrew formula for a release from its SHA256SUMS.
 #
-#   packaging/homebrew/formula.sh 0.2.0 SHA256SUMS > Formula/ocmf.rb
+#   packaging/homebrew/formula.sh 1.2.3 SHA256SUMS > Formula/ocmf.rb
 set -euo pipefail
 version="${1:?usage: formula.sh <version> <SHA256SUMS>}"
 sums="${2:?usage: formula.sh <version> <SHA256SUMS>}"

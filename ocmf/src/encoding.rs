@@ -1,17 +1,10 @@
-//! Hex and Base64, tolerant in exactly the ways OCMF data requires.
+//! Hex and Base64, tolerant in the ways OCMF data requires:
 //!
-//! Both are implemented here rather than pulled in, because both have to be
-//! lenient in ways a general-purpose crate is right to refuse:
-//!
-//! - **Whitespace inside hex.** The reference verifier strips it
-//!   (`Utils.clearString`), and real transparency XML files carry public keys
-//!   as `3059 3013 0607 2A86 …`. A hex decoder that rejects the space rejects
-//!   the key.
-//! - **Case.** `[OCA Signed Meter Values §3.2.2]` requires base16 to be
-//!   case-insensitive, and to *ignore* a `0x` prefix and any non-hexadecimal
-//!   character in the printed key.
-//! - **Base64 padding.** Present, absent, and URL-safe alphabets all appear in
-//!   OCPP payloads.
+//! - **Whitespace inside hex.** Transparency files carry keys as
+//!   `3059 3013 0607 2A86 …`.
+//! - **Printed keys.** `[OCA Signed Meter Values §3.2.2]` ignores a `0x` prefix and
+//!   any non-hexadecimal character, in that one place only.
+//! - **Base64** with or without padding, in either alphabet.
 //!
 //! # Example
 //!
@@ -127,15 +120,25 @@ pub fn hex_encode_upper(bytes: &[u8]) -> alloc::string::String {
 ///
 /// # Errors
 ///
-/// Returns `None` on an out-of-alphabet character or an impossible length.
+/// Returns `None` on an out-of-alphabet character, an impossible length, or
+/// data after the padding.
 #[must_use]
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4 + 3);
     let mut acc: u32 = 0;
     let mut bits = 0u32;
+    let mut padded = false;
     for c in s.bytes() {
-        if c.is_ascii_whitespace() || c == b'=' {
+        if c.is_ascii_whitespace() {
             continue;
+        }
+        if c == b'=' {
+            padded = true;
+            continue;
+        }
+        // Padding ends the text. Data after it is a second text, or damage.
+        if padded {
+            return None;
         }
         let v = b64_val(c)?;
         acc = (acc << 6) | u32::from(v);
@@ -233,6 +236,8 @@ mod tests {
         assert!(base64_decode("QQ").is_some());
         assert!(base64_decode("QR").is_none(), "trailing bits must be zero");
         assert!(base64_decode("!!").is_none());
+        assert!(base64_decode("QU=JD").is_none(), "nothing follows padding");
+        assert!(base64_decode("QUI=\n").is_some(), "except whitespace");
     }
 
     #[test]

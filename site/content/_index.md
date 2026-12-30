@@ -1,6 +1,6 @@
 +++
 title = "ocmf — Open Charge Metering Format for Rust"
-description = "Parse, verify and sign OCMF records in Rust. Byte-exact signed spans, all seven ECDSA algorithms, deviation reporting, OCPP and S.A.F.E. transparency XML, no_std."
+description = "Read, verify and sign OCMF records in Rust: byte-exact, all seven ECDSA algorithms, OCPP and S.A.F.E. transparency XML, no_std, with a command-line tool."
 template = "index.html"
 +++
 

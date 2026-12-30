@@ -1,7 +1,10 @@
 +++
 title = "Verifying"
-description = "Check an OCMF signature: reading public keys in six shapes, all seven ECDSA algorithms, the pure-Rust and OpenSSL backends, and what each error actually means."
+description = "Verify an OCMF signature in Rust: public keys in seven shapes, all seven ECDSA algorithms, pure-Rust and OpenSSL backends, and what each error means."
 weight = 5
+
+[extra]
+seo_title = "How to verify an OCMF signature"
 +++
 
 ## What a verification proves
@@ -18,7 +21,7 @@ That the holder of one private key produced *these bytes*. Nothing else:
 ## Reading a public key
 
 OCMF does not carry the key; it arrives out of band in whatever shape the source
-uses. `PublicKey` reads six:
+uses. `PublicKey` reads seven:
 
 | Shape | Where it comes from |
 |---|---|
@@ -27,6 +30,7 @@ uses. `PublicKey` reads six:
 | SEC1 uncompressed point `04‖X‖Y` | OCPP deployments, meter labels |
 | SEC1 compressed point | rarer, but lawful |
 | Bare `X‖Y`, no prefix, no wrapper | Isabellenhütte records in the reference corpus |
+| PEM, `BEGIN PUBLIC KEY` | what `openssl` writes; key registries |
 | `base64("oca:base16:asn1:…")` | the OCA *Signed Meter Values in OCPP* application note |
 
 ```rust
@@ -75,6 +79,7 @@ variants say what else went wrong:
 | `SignatureShape` | the bytes are neither DER nor a raw `r‖s` of the right size |
 | `SignatureScalars` | `r` or `s` is outside `[1, n)` — a signature nothing produced |
 | `HighSSignature` | `Malleability::RejectHighS` is set and `s` is in the high half |
+| `Backend` | the cryptographic library failed by itself, e.g. OpenSSL under a FIPS policy — nothing is known about the signature |
 | `Key` | the key text could not be read (a `KeyError`) |
 | **`NotVerified`** | **the signature is well-formed and does not match** |
 
@@ -95,8 +100,8 @@ The specification defines seven, all ECDSA over SHA-256 — including on the
 
 Six curves verify in pure Rust, so WebAssembly and embedded builds check them
 too; each needs its `curve-*` feature (see
-[Feature flags](@/docs/feature-flags.md)). secp192k1 has no pure-Rust
-implementation: build with `--features backend-openssl` for all seven. Both
+[Feature flags](@/docs/feature-flags.md)). secp192k1 is not among RustCrypto's
+curves: build with `--features backend-openssl` for all seven. Both
 backends are tested to agree on every brainpool input, tampered ones included.
 An algorithm a build cannot check is reported as `Unsupported`, never as "does
 not verify".

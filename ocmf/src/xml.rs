@@ -1,12 +1,5 @@
-//! The S.A.F.E. transparency container.
-//!
-//! This is the file a driver feeds to the Transparenzsoftware, and producing it
-//! is half of what §33 `MessEG` actually asks for: the law does not require a
-//! measured value to be *correct*, it requires the affected party to be able to
-//! **check** it. A platform that verifies internally and reports "verified" has
-//! satisfied nobody.
-//!
-//! The schema (`values.xsd` in the reference implementation) is small:
+//! The S.A.F.E. transparency container: the file a driver loads into the
+//! Transparenzsoftware to check a bill, as §33 `MessEG` requires them to be able to.
 //!
 //! ```xml
 //! <values>
@@ -17,9 +10,10 @@
 //! </values>
 //! ```
 //!
-//! Reading one back matters as much as writing it: the other half of the duty
-//! arrives when a driver disputes a bill and sends the file *back*, and an
-//! operator has to check its records against their own registry.
+//! What goes in comes out unchanged, or not at all. The reader refuses a file it
+//! would have to guess about: cut short, an element twice or in the wrong place,
+//! an entity nobody defined. The writer refuses a character XML 1.0 cannot carry.
+//! Elements the schema does not name are skipped.
 //!
 //! # Example
 //!
@@ -44,9 +38,10 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
-use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
-use quick_xml::{Reader, Writer};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 
 use crate::deviation::Profile;
 use crate::encoding::hex_encode_upper;
@@ -74,20 +69,11 @@ pub struct ValueEntry {
 }
 
 impl ValueEntry {
-    /// Whether this entry claims to carry an **OCMF record as plain text**.
+    /// Whether this entry claims to carry an OCMF record as plain text.
     ///
-    /// A transparency container is not an OCMF file: of the 247 `<signedData>`
-    /// elements S.A.F.E. ships, 234 are `format="OCMF"`, 11 are
-    /// `ISA_EDL_40_P` and 2 are `SML_EDL40_P`. Reading one of the other 13 as
-    /// OCMF gets a confusing error about a missing header instead of the true
-    /// answer, which is "this value is not this format".
-    ///
-    /// An **absent** `format` is `true`: the reference leaves the choice to
-    /// the user in that case, and the honest thing here is to try and let
-    /// [`Self::record`] say what it found.
-    ///
-    /// The matching follows `SignedData.getFormatAsVerificationType`: trimmed
-    /// and case-insensitive.
+    /// S.A.F.E.'s own files also hold `ISA_EDL_40_P` and `SML_EDL40_P` values. An
+    /// absent `format` is `true`; [`Self::record`] then says what it found. Matching
+    /// is trimmed and case-insensitive, as in the reference verifier.
     #[must_use]
     pub fn is_ocmf(&self) -> bool {
         let format = self.format.trim();
@@ -109,10 +95,6 @@ impl ValueEntry {
     }
 
     /// The record this entry carries, under an explicit profile and limits.
-    ///
-    /// A transparency file arrives from outside — a driver's download, an
-    /// operator's archive — so the caller who wants to bound it, or to ask
-    /// "would the official tool take this?", needs somewhere to say so.
     ///
     /// # Errors
     ///
@@ -168,6 +150,13 @@ pub enum XmlError {
     /// The root element is not `<values>`.
     #[error("the root element is `{0}`, expected `values`")]
     WrongRoot(String),
+    /// The text holds a character that XML 1.0 cannot carry, not even escaped,
+    /// so no container can hold it.
+    #[error("XML 1.0 cannot carry the character U+{:04X}", u32::from(*.character))]
+    Unrepresentable {
+        /// The character.
+        character: char,
+    },
     /// A [`Limits`] bound was reached.
     #[error("the container exceeds the {limit} limit of {allowed}")]
     LimitExceeded {
@@ -191,15 +180,10 @@ impl Values {
     ///
     /// # How records become transactions
     ///
-    /// `transactionId` is not decoration: the Transparenzsoftware **groups by
-    /// it**, and `Verifier.verifyTransaction` then demands exactly one value
-    /// with `context = "Transaction.Begin"` and one with `"Transaction.End"`.
-    /// Giving each record its own id — which is the obvious thing to do —
-    /// produces a file the tool refuses with *"no stop value for transaction
-    /// found"*, on records that are individually perfect.
-    ///
-    /// So the grouping follows what the reference's own 257 test values do,
-    /// counted rather than assumed:
+    /// The Transparenzsoftware groups values by `transactionId` and requires
+    /// exactly one `Transaction.Begin` and one `Transaction.End` in each group.
+    /// With an id per record it refuses the file: *"no stop value for
+    /// transaction found"*. The grouping here is that of S.A.F.E.'s own files:
     ///
     /// | The record | `transactionId` | `context` | Reference values |
     /// |---|---|---|---:|
@@ -268,211 +252,320 @@ impl Values {
         Self::parse_with(xml, &Limits::DEFAULT)
     }
 
-    /// Reads a container under explicit [`Limits`].
-    ///
-    /// A transparency file arrives from outside — a driver's download, an
-    /// operator's archive — so it is bounded like every other input this crate
-    /// reads. `Limits::entries` caps the number of `<value>` elements and
-    /// `Limits::record` caps the text of any one of them; pass
-    /// [`Limits::UNLIMITED`] for a caller that has already bounded its input.
+    /// Reads a container under explicit [`Limits`]: `entries` caps the number of
+    /// `<value>` elements, `record` the text of each.
     ///
     /// # Errors
     ///
     /// [`XmlError`] when the document is malformed, is not a `<values>` file,
     /// or exceeds a bound.
-    #[allow(clippy::too_many_lines, reason = "one event-driven reader, kept whole")]
     pub fn parse_with(xml: &str, limits: &Limits) -> Result<Self, XmlError> {
-        let mut reader = Reader::from_str(xml);
-        reader.config_mut().trim_text(false);
-
-        let mut entries: Vec<ValueEntry> = Vec::new();
-        let mut current: Option<ValueEntry> = None;
-        let mut in_signed = false;
-        let mut in_key = false;
-        let mut text = String::new();
-        // The *first* element decides whether this is a container. Accepting a
-        // `<values>` nested inside something else would read a record out of a
-        // document that is not a transparency file, which is precisely the kind
-        // of "we found something that looked right" a verifier must not do.
-        let mut root: Option<bool> = None;
-
+        let mut reader = Reader::from_str(xml.strip_prefix('\u{FEFF}').unwrap_or(xml));
+        // `<x/>` becomes `<x></x>`, so there is one way to open an element.
+        reader.config_mut().expand_empty_elements = true;
+        let mut parser = Parser {
+            limits,
+            place: Place::Prolog,
+            skipping: 0,
+            entry: ValueEntry::default(),
+            seen_data: false,
+            text: String::new(),
+            keep: 0,
+            entries: Vec::new(),
+        };
         loop {
             match reader
                 .read_event()
                 .map_err(|e| XmlError::Malformed(e.to_string()))?
             {
-                Event::Start(e) | Event::Empty(e) => {
-                    let name = e.local_name().as_ref().to_string();
-                    if root.is_none() {
-                        root = Some(name == "values");
-                        if root != Some(true) {
-                            return Err(XmlError::WrongRoot(name));
+                Event::Start(e) => parser.open(&e)?,
+                Event::End(_) => parser.close()?,
+                Event::Text(t) => parser.push(&t.xml_content(XmlVersion::Implicit1_0), false)?,
+                Event::CData(t) => parser.push(&t.xml_content(XmlVersion::Implicit1_0), false)?,
+                Event::GeneralRef(e) => {
+                    let mut buffer = [0; 4];
+                    let character = e
+                        .resolve_char_ref()
+                        .map_err(|e| XmlError::Malformed(e.to_string()))?;
+                    let text = match character {
+                        Some(c) if is_xml_char(c) => &*c.encode_utf8(&mut buffer),
+                        Some(c) => {
+                            return Err(malformed("a reference to a forbidden character", c));
                         }
-                        continue;
-                    }
-                    match name.as_str() {
-                        "value" => {
-                            let mut entry = ValueEntry::default();
-                            for attr in e.attributes().flatten() {
-                                let key = attr.key.local_name().as_ref().to_string();
-                                let val = attr
-                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                                    .map(|v| v.to_string())
-                                    .unwrap_or_default();
-                                match key.as_str() {
-                                    "transactionId" => entry.transaction_id = Some(val),
-                                    "context" => entry.context = Some(val),
-                                    _ => {}
-                                }
-                            }
-                            current = Some(entry);
-                        }
-                        "signedData" | "encodedData" => {
-                            in_signed = true;
-                            text.clear();
-                            if let Some(entry) = current.as_mut() {
-                                for attr in e.attributes().flatten() {
-                                    let key = attr.key.local_name().as_ref().to_string();
-                                    let val = attr
-                                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_default();
-                                    match key.as_str() {
-                                        "format" => entry.format = val,
-                                        "encoding" => entry.encoding = val,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                        "publicKey" => {
-                            in_key = true;
-                            text.clear();
-                            if let Some(entry) = current.as_mut() {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.local_name().as_ref() == "encoding" {
-                                        entry.public_key_encoding = attr
-                                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                                            .ok()
-                                            .map(|v| v.to_string());
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Event::Text(t) => {
-                    if in_signed || in_key {
-                        let raw = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
-                        text.push_str(
-                            &quick_xml::escape::unescape(&raw)
-                                .map_err(|e| XmlError::Malformed(e.to_string()))?,
-                        );
-                        bound(text.len(), limits.record, "element text")?;
-                    }
-                }
-                Event::CData(t) => {
-                    if in_signed || in_key {
-                        text.push_str(t.as_ref());
-                        bound(text.len(), limits.record, "element text")?;
-                    }
-                }
-                Event::End(e) => {
-                    let name = e.local_name().as_ref().to_string();
-                    match name.as_str() {
-                        "signedData" | "encodedData" => {
-                            in_signed = false;
-                            if let Some(entry) = current.as_mut() {
-                                entry.signed_data = text.trim().to_string();
-                            }
-                        }
-                        "publicKey" => {
-                            in_key = false;
-                            if let Some(entry) = current.as_mut() {
-                                entry.public_key = Some(text.trim().to_string());
-                            }
-                        }
-                        "value" => {
-                            if let Some(entry) = current.take() {
-                                bound(entries.len() + 1, limits.entries, "entries")?;
-                                entries.push(entry);
-                            }
-                        }
-                        _ => {}
-                    }
+                        None => quick_xml::escape::resolve_xml_entity(&e)
+                            .ok_or_else(|| malformed("an undefined entity", &*e))?,
+                    };
+                    parser.push(text, true)?;
                 }
                 Event::Eof => break,
-                _ => {}
+                Event::Empty(_)
+                | Event::Decl(_)
+                | Event::PI(_)
+                | Event::DocType(_)
+                | Event::Comment(_) => {}
             }
         }
-        if root.is_none() {
-            return Err(XmlError::WrongRoot(String::from("(no element at all)")));
+        match parser.place {
+            Place::Epilog => Ok(Self {
+                entries: parser.entries,
+            }),
+            Place::Prolog => Err(XmlError::WrongRoot(String::from("(no element at all)"))),
+            _ => Err(XmlError::Malformed(String::from(
+                "the document ends inside an element",
+            ))),
         }
-        Ok(Self { entries })
     }
 
     /// Writes the container.
     ///
     /// # Errors
     ///
-    /// Only if the writer itself fails, which it cannot for an in-memory
-    /// buffer; the signature is fallible so the type can grow.
+    /// [`XmlError::Unrepresentable`] when a field holds a character XML 1.0
+    /// has no way to write, which is most control characters.
     pub fn to_xml(&self) -> Result<String, XmlError> {
-        let mut w = Writer::new_with_indent(Vec::new(), b' ', 2);
-        w.write_event(Event::Start(BytesStart::new("values")))
-            .map_err(|e| XmlError::Malformed(e.to_string()))?;
-
+        let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<values>\n");
         for entry in &self.entries {
-            let mut v = BytesStart::new("value");
-            if let Some(id) = &entry.transaction_id {
-                v.push_attribute(("transactionId", id.as_str()));
-            }
-            if let Some(c) = &entry.context {
-                v.push_attribute(("context", c.as_str()));
-            }
-            w.write_event(Event::Start(v))
-                .map_err(|e| XmlError::Malformed(e.to_string()))?;
-
-            let mut sd = BytesStart::new("signedData");
-            sd.push_attribute(("format", entry.format.as_str()));
-            sd.push_attribute(("encoding", entry.encoding.as_str()));
-            w.write_event(Event::Start(sd))
-                .map_err(|e| XmlError::Malformed(e.to_string()))?;
-            w.write_event(Event::Text(BytesText::from_escaped(
-                quick_xml::escape::minimal_escape(entry.signed_data.as_str()),
-            )))
-            .map_err(|e| XmlError::Malformed(e.to_string()))?;
-            w.write_event(Event::End(BytesEnd::new("signedData")))
-                .map_err(|e| XmlError::Malformed(e.to_string()))?;
-
+            open_tag(
+                &mut out,
+                "  <value",
+                &[
+                    ("transactionId", entry.transaction_id.as_deref()),
+                    ("context", entry.context.as_deref()),
+                ],
+            )?;
+            open_tag(
+                &mut out,
+                "\n    <signedData",
+                &[
+                    ("format", Some(&entry.format)),
+                    ("encoding", Some(&entry.encoding)),
+                ],
+            )?;
+            escape_into(&mut out, &entry.signed_data, false)?;
+            out.push_str("</signedData>");
             if let Some(key) = &entry.public_key {
-                let mut pk = BytesStart::new("publicKey");
-                if let Some(enc) = &entry.public_key_encoding {
-                    pk.push_attribute(("encoding", enc.as_str()));
-                }
-                w.write_event(Event::Start(pk))
-                    .map_err(|e| XmlError::Malformed(e.to_string()))?;
-                w.write_event(Event::Text(BytesText::from_escaped(
-                    quick_xml::escape::minimal_escape(key.as_str()),
-                )))
-                .map_err(|e| XmlError::Malformed(e.to_string()))?;
-                w.write_event(Event::End(BytesEnd::new("publicKey")))
-                    .map_err(|e| XmlError::Malformed(e.to_string()))?;
+                open_tag(
+                    &mut out,
+                    "\n    <publicKey",
+                    &[("encoding", entry.public_key_encoding.as_deref())],
+                )?;
+                escape_into(&mut out, key, false)?;
+                out.push_str("</publicKey>");
             }
-
-            w.write_event(Event::End(BytesEnd::new("value")))
-                .map_err(|e| XmlError::Malformed(e.to_string()))?;
+            out.push_str("\n  </value>\n");
         }
-        w.write_event(Event::End(BytesEnd::new("values")))
-            .map_err(|e| XmlError::Malformed(e.to_string()))?;
-
-        let bytes = w.into_inner();
-        let body = String::from_utf8(bytes).map_err(|e| XmlError::Malformed(e.to_string()))?;
-        Ok(alloc::format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{body}\n"
-        ))
+        out.push_str("</values>\n");
+        Ok(out)
     }
+}
+
+/// Writes `start`, the attributes that have a value, and `>`.
+fn open_tag(
+    out: &mut String,
+    start: &str,
+    attributes: &[(&str, Option<&str>)],
+) -> Result<(), XmlError> {
+    out.push_str(start);
+    for (name, value) in attributes {
+        if let Some(value) = value {
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            escape_into(out, value, true)?;
+            out.push('"');
+        }
+    }
+    out.push('>');
+    Ok(())
+}
+
+/// Writes text so that every conforming reader gets the same characters back.
+///
+/// A reader turns a bare carriage return into a line feed, in an attribute
+/// every line break and tab into a space, and white space at either end of an
+/// element passes for layout. Those are written as references.
+fn escape_into(out: &mut String, text: &str, attribute: bool) -> Result<(), XmlError> {
+    let last = text.len().saturating_sub(1);
+    for (at, character) in text.char_indices() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            '\r' => out.push_str("&#13;"),
+            ' ' | '\t' | '\n' if at == 0 || at == last || (attribute && character != ' ') => {
+                let _ = write!(out, "&#{};", u32::from(character));
+            }
+            c if is_xml_char(c) => out.push(c),
+            character => return Err(XmlError::Unrepresentable { character }),
+        }
+    }
+    Ok(())
+}
+
+/// Production 2 of XML 1.0.
+const fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+/// A well-formedness error with the thing that caused it.
+fn malformed(what: &str, found: impl core::fmt::Display) -> XmlError {
+    XmlError::Malformed(alloc::format!("{what}: `{found}`"))
+}
+
+/// What XML calls white space.
+const LAYOUT: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Where in the document the reader stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Prolog,
+    Values,
+    Value,
+    Data,
+    Key,
+    Epilog,
+}
+
+/// The reader: one place, and the entry being filled.
+///
+/// `quick-xml` has already matched every end tag to its start tag.
+struct Parser<'l> {
+    limits: &'l Limits,
+    place: Place,
+    /// Depth inside an element this schema does not name.
+    skipping: usize,
+    entry: ValueEntry,
+    seen_data: bool,
+    text: String,
+    /// Length of `text` up to the last character that came from a reference.
+    /// Somebody wrote that one on purpose, so it is never trimmed.
+    keep: usize,
+    entries: Vec<ValueEntry>,
+}
+
+impl Parser<'_> {
+    fn open(&mut self, e: &BytesStart<'_>) -> Result<(), XmlError> {
+        let name = e.local_name();
+        let name: &str = name.as_ref();
+        match (self.place, name) {
+            (Place::Prolog, "values") => self.place = Place::Values,
+            (Place::Prolog, _) => return Err(XmlError::WrongRoot(name.to_string())),
+            (Place::Values, "value") if self.skipping == 0 => {
+                bound(self.entries.len() + 1, self.limits.entries, "entries")?;
+                self.place = Place::Value;
+                self.entry = ValueEntry::default();
+                self.seen_data = false;
+                let entry = &mut self.entry;
+                attributes(e, |key, value| match key {
+                    "transactionId" => entry.transaction_id = Some(value),
+                    "context" => entry.context = Some(value),
+                    _ => {}
+                })?;
+            }
+            (Place::Value, "signedData" | "encodedData")
+                if self.skipping == 0 && !self.seen_data =>
+            {
+                self.place = Place::Data;
+                self.seen_data = true;
+                let entry = &mut self.entry;
+                attributes(e, |key, value| match key {
+                    "format" => entry.format = value,
+                    "encoding" => entry.encoding = value,
+                    _ => {}
+                })?;
+            }
+            (Place::Value, "publicKey")
+                if self.skipping == 0 && self.entry.public_key.is_none() =>
+            {
+                self.place = Place::Key;
+                let entry = &mut self.entry;
+                attributes(e, |key, value| {
+                    if key == "encoding" {
+                        entry.public_key_encoding = Some(value);
+                    }
+                })?;
+            }
+            // Also inside a skipped element: a record there would vanish.
+            (_, "values" | "value" | "signedData" | "encodedData" | "publicKey") => {
+                return Err(malformed("an element repeated or out of place", name));
+            }
+            (Place::Values | Place::Value, _) => self.skipping += 1,
+            (Place::Data | Place::Key | Place::Epilog, _) => {
+                return Err(malformed("an element out of place", name));
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), XmlError> {
+        if self.skipping > 0 {
+            self.skipping -= 1;
+            return Ok(());
+        }
+        self.place = match self.place {
+            Place::Data => {
+                self.entry.signed_data = self.take_text();
+                Place::Value
+            }
+            Place::Key => {
+                self.entry.public_key = Some(self.take_text());
+                Place::Value
+            }
+            Place::Value => {
+                self.entries.push(core::mem::take(&mut self.entry));
+                Place::Values
+            }
+            Place::Values => Place::Epilog,
+            // `quick-xml` refuses an end tag that closes nothing.
+            Place::Prolog | Place::Epilog => {
+                return Err(XmlError::Malformed(String::from("an unmatched end tag")));
+            }
+        };
+        Ok(())
+    }
+
+    /// The element's text without the layout around it: files wrap records in
+    /// line breaks and indentation, and neither is part of the record.
+    fn take_text(&mut self) -> String {
+        let mut text = core::mem::take(&mut self.text);
+        text.truncate(text.trim_end_matches(LAYOUT).len().max(self.keep));
+        self.keep = 0;
+        text
+    }
+
+    fn push(&mut self, text: &str, referenced: bool) -> Result<(), XmlError> {
+        match self.place {
+            Place::Data | Place::Key => {
+                let text = if self.text.is_empty() && !referenced {
+                    text.trim_start_matches(LAYOUT)
+                } else {
+                    text
+                };
+                self.text.push_str(text);
+                if referenced {
+                    self.keep = self.text.len();
+                }
+                bound(self.text.len(), self.limits.record, "element text")
+            }
+            _ if self.skipping > 0 || text.trim_matches(LAYOUT).is_empty() => Ok(()),
+            _ => Err(XmlError::Malformed(String::from(
+                "text outside of an element that holds text",
+            ))),
+        }
+    }
+}
+
+/// Hands over every attribute by local name, or refuses the element.
+fn attributes(e: &BytesStart<'_>, mut each: impl FnMut(&str, String)) -> Result<(), XmlError> {
+    for attribute in e.attributes() {
+        let attribute = attribute.map_err(|e| XmlError::Malformed(e.to_string()))?;
+        let value = attribute
+            .normalized_value(XmlVersion::Implicit1_0)
+            .map_err(|e| XmlError::Malformed(e.to_string()))?;
+        each(attribute.key.local_name().as_ref(), value.into_owned());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -560,8 +653,8 @@ mod tests {
         // A transparency file arrives from outside; nothing that arrives from
         // outside is read without a bound.
         let one = REFERENCE_FILE
-            .split_once("<value")
-            .map(|(_, rest)| alloc::format!("<value{}", rest.rsplit_once("</values>").unwrap().0))
+            .split_once("<value ")
+            .map(|(_, rest)| alloc::format!("<value {}", rest.rsplit_once("</values>").unwrap().0))
             .unwrap();
         let many = alloc::format!("<values>{}</values>", one.repeat(8));
         let err = Values::parse_with(&many, &Limits::DEFAULT.entries(4)).unwrap_err();
@@ -709,12 +802,82 @@ mod tests {
             Err(XmlError::WrongRoot(_))
         ));
         assert!(
-            Values::parse("<values><value>").is_ok(),
-            "unclosed is tolerated"
-        );
-        assert!(
             Values::parse("<values/>").unwrap().entries.is_empty(),
             "an empty container is a container"
         );
+    }
+
+    #[test]
+    fn a_file_the_reader_would_have_to_guess_about_is_refused() {
+        let value = "<value><signedData>A</signedData><publicKey>B</publicKey></value>";
+        assert!(Values::parse(&alloc::format!("<values>{value}</values>")).is_ok());
+        for bad in [
+            "<values><value>",
+            "<values><value><signedData>A</signedData>",
+            "<values><value><signedData>A",
+            "<values><value></values></value>",
+            "<values></values><values></values>",
+            "<values></values>text",
+            "<values>text</values>",
+            "<values><value><value/></value></values>",
+            "<values><signedData>A</signedData></values>",
+            "<values><other><value/></other></values>",
+            "<values><value><signedData>A</signedData><signedData>B</signedData></value></values>",
+            "<values><value><signedData>A</signedData><encodedData>B</encodedData></value></values>",
+            "<values><value><publicKey>A</publicKey><publicKey>B</publicKey></value></values>",
+            "<values><value><signedData>A<b>c</b></signedData></value></values>",
+            "<values><value><signedData>A&unknown;B</signedData></value></values>",
+            "<values><value><signedData>A&#0;B</signedData></value></values>",
+            "<values><value><signedData>A&#1;B</signedData></value></values>",
+            "<values><value><signedData>A & B</signedData></value></values>",
+            r#"<values><value context="a" context="b"/></values>"#,
+            r#"<values><value context="&unknown;"/></values>"#,
+            "<values><value context=a/></values>",
+        ] {
+            let got = Values::parse(bad);
+            assert!(matches!(got, Err(XmlError::Malformed(_))), "{bad}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn every_reference_comes_back_as_the_character_it_stands_for() {
+        let xml = "\u{FEFF}<!-- c --><values><note>x</note><value context='a&amp;b'>\
+            <signedData>&#65;&#x42;<![CDATA[<&amp;>]]><!-- c -->&lt;&gt;&amp;&quot;&apos;</signedData>\
+            <publicKey/></value></values>";
+        let v = Values::parse(xml).unwrap();
+        assert_eq!(v.entries[0].signed_data, "AB<&amp;><>&\"'");
+        assert_eq!(v.entries[0].context.as_deref(), Some("a&b"));
+        assert_eq!(v.entries[0].public_key.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_character_xml_cannot_carry_is_refused_and_the_rest_survive() {
+        let entry = |text: &str| Values {
+            entries: alloc::vec![ValueEntry {
+                transaction_id: Some(String::from(text)),
+                signed_data: String::from(text),
+                ..ValueEntry::default()
+            }],
+        };
+        for text in [
+            "a\r\nb\rc\td",
+            "]]>",
+            "<&>\"'",
+            "\u{85}x\u{2028}",
+            " a b ",
+            " ",
+            "\n",
+            "\u{10FFFF}",
+        ] {
+            let back = Values::parse(&entry(text).to_xml().unwrap()).unwrap();
+            assert_eq!(back.entries[0].signed_data, text);
+            assert_eq!(back.entries[0].transaction_id.as_deref(), Some(text));
+        }
+        for character in ['\0', '\u{1}', '\u{B}', '\u{1F}', '\u{FFFE}', '\u{FFFF}'] {
+            assert_eq!(
+                entry(&alloc::format!("a{character}b")).to_xml(),
+                Err(XmlError::Unrepresentable { character })
+            );
+        }
     }
 }

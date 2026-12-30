@@ -1,7 +1,10 @@
 +++
 title = "Sessions"
-description = "Check a whole charging transaction: continuous pagination, one begin and one end, one source, error states fatal — every rule OCMF assigns to a check component."
+description = "Check a whole charging transaction: continuous pagination, one begin and one end, one source, no error states, and exact totals per register."
 weight = 7
+
+[extra]
+seo_title = "Checking an OCMF charging session"
 +++
 
 ## Check a sequence
@@ -45,7 +48,7 @@ markers. `SessionReport::kind()` says which rule set ran:
 
 | `SequenceKind` | Marker rules | `RegisterTotal` ends are |
 |---|---|---|
-| `Transaction` | one begin in the first record, one end in the last | the readings marked `TX = B` and `TX = E` |
+| `Transaction` | one begin in the first record, one end in the last | the reading with the begin marker and the one with an end marker |
 | `Fiscal` | skipped | the **first and last** readings of each register |
 
 Everything else applies to both: continuous pagination, one source, no repeats,
@@ -74,19 +77,36 @@ values involved.
 - `Empty`
 - `PaginationBroken`, `PaginationContextChanged`, `PaginationUnreadable`
 - `NoBegin`, `NoEnd`, `MultipleBegins`, `MultipleEnds`, `MarkerOutOfPlace`
-  — a transaction sequence only
+  — a transaction sequence only. Counted per register: a record that interleaves
+  an import and an export register begins both
 - `SourceChanged` — the records do not all come from one meter or gateway
 - `MeterNotOk`, `ErrorFlagged`, `TransactionFaulted`
+- `MeterStateMissing`, `TimeMissing`, `RegisterMissing` — a rule needs the field,
+  and the reading has none, not even an inherited one
+- `FieldDoubtful` — the field was written, and is unreadable or there twice
+- `RepeatedKey` — a JSON key written twice, so two readers may read two
+  statements from the same signed bytes
 - `IdentificationError`
-- `MeterWentBackwards`, `RegisterEndWithoutBegin`, `TimeWentBackwards`
+- `MeterWentBackwards` — from begin to end, and for an energy register between
+  any two readings
+- `RegisterBeginWithoutEnd`, `RegisterEndWithoutBegin`, `TimeWentBackwards`
+- `UnitChanged` — begins in kWh, ends in Wh. Reported, not converted
+- `DifferenceUnrepresentable` — no exact decimal holds the difference
 - `ClockNotSynchronised`
 - `DuplicateRecord` — the same payload twice, caught on the digest even when the
   pagination is valid
 
 Start and stop are compared **per register**, with exact decimals. The
-reference verifier compares across all registers at once, which pairs an import
-start with an export stop on interleaved records; a register with an end but no
-begin is reported as `RegisterEndWithoutBegin`.
+reference verifier takes the largest start and the smallest stop over all
+law-relevant registers together, so a session with two of them can pair the start
+of one with the stop of the other.
+
+A **total** exists only where there is one answer: exactly one begin and one end
+for the register, both with a value, in the same unit. In every other case there
+is a finding and no number.
+
+200 of the 256 reference records report `RegisterEndWithoutBegin` for the
+register `1-b:1.9.0`: KEBA stations write it in the end reading only.
 
 ## A report a pipeline can read
 
@@ -94,8 +114,10 @@ Under the `serde` feature the report serialises, with every quantity as the
 decimal's **exact text** rather than a JSON number:
 
 ```console
-$ ocmf session start.ocmf end.ocmf --json
+$ ocmf session start.ocmf end.ocmf --key @key.hex --json
 {
+  "signatures": "verified",
+  "records": [ … ],
   "kind": "Transaction",
   "findings": [],
   "totals": [
@@ -124,4 +146,4 @@ report.best_clock();  // reported for completeness; authorise nothing on it
 
 The module reports findings; it does not decide whether a session may be
 invoiced, which depends on tariffs, a key registry and law. A clean report means
-every rule above held.
+every rule above could be checked, and held.

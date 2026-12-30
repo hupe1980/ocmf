@@ -8,15 +8,10 @@
 //! 2018-07-24T13:22:04,000+0200 S
 //! ```
 //!
-//! The weld is a known wart — S.A.F.E. issue #6 asks for two fields — and until
-//! it is split, it is parsed as written. The letter is not decoration: it is
-//! the difference between a duration that may be billed and one that may not.
+//! The letter decides whether an instant or a duration may be billed.
 //!
-//! # No clock, no calendar dependency
-//!
-//! This module computes a Unix instant from the civil fields itself, so the
-//! crate has no date-library dependency and works on `no_std`. Conversions to
-//! `time::OffsetDateTime` live behind a feature for callers who want them.
+//! The Unix instant is computed here from the civil fields, so the crate needs
+//! no date library and no clock.
 //!
 //! # Example
 //!

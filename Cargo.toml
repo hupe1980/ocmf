@@ -1,39 +1,25 @@
 [workspace]
 resolver = "3"
-members = ["ocmf", "ocmf-cli", "xtask"]
+members = ["ocmf", "xtask"]
 
 [workspace.package]
-version      = "0.2.0"
+version      = "0.3.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
 repository   = "https://github.com/hupe1980/ocmf"
 homepage     = "https://hupe1980.github.io/ocmf"
 rust-version = "1.88"
-keywords     = ["ocmf", "eichrecht", "ev-charging", "metering", "ecdsa"]
-categories   = ["parser-implementations", "cryptography", "no-std", "encoding"]
+keywords     = ["ocmf", "eichrecht", "ev-charging", "ocpp", "metering"]
+categories   = ["parser-implementations", "cryptography", "command-line-utilities", "no-std", "encoding"]
 
 [workspace.dependencies]
-# ── Core: kept deliberately tiny ────────────────────────────────────────────
-# The library's non-optional dependency surface is *two* crates. Hex, Base64,
-# DER, SPKI and JSON are all implemented in-crate — not out of pride, but
-# because every one of them has to be lenient in a way the general-purpose
-# crates are (correctly) not: OCMF records in the field carry non-canonical
-# DER, bare public-key points, whitespace inside hex, and JSON whose exact
-# bytes must survive a round trip. A strict library would have to be fought.
-#
-# A meter reading is money. `2935.600` states three valid decimal places and
-# an `f64` cannot hold it: `cargo xtask no-floats` fails the build on an
-# `f32`/`f64` anywhere in the library.
+# The library's only mandatory dependencies.
 rust_decimal = { version = "1.43", default-features = false }
 thiserror    = { version = "2", default-features = false }
 
-# ── Cryptography (feature `verify` / `sign`) ────────────────────────────────
-# All six curves on the RustCrypto 0.14 line, so the workspace resolves one
-# `elliptic-curve`/`ecdsa`/`crypto-bigint` tree. The 0.13 line pulled
-# `crypto-bigint` 0.5 (RUSTSEC-2026-0387), which every consumer inherited.
-# `p192` has only a pre-release on this line; it is reachable solely through
-# `curve-p192`, so no other build compiles a pre-release.
+# Cryptography: one RustCrypto generation for every curve. `p192` has only a
+# pre-release on it, reachable through `curve-p192` alone.
 sha2  = { version = "0.11", default-features = false }
 ecdsa = { version = "0.17", default-features = false }
 p192  = { version = "=0.14.0-rc.15", default-features = false, features = ["ecdsa"] }
@@ -43,17 +29,17 @@ k256  = { version = "0.14", default-features = false, features = ["ecdsa"] }
 bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha256"] }
 bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "sha384"] }
 
-# ── Optional backends and transports ───────────────────────────────────────
-# OpenSSL covers all seven Table 22 algorithms including brainpool and
-# secp192k1, for which no usable pure-Rust implementation is published.
+# Optional backend and transports. OpenSSL is here for secp192k1, which
+# RustCrypto does not have.
 openssl   = { version = "0.10" }
-quick-xml = { version = "0.42" }
+quick-xml = { version = "0.43" }
 serde     = { version = "1", default-features = false, features = ["derive"] }
 
-# ── Binaries and tooling ───────────────────────────────────────────────────
-ocmf   = { path = "ocmf", version = "0.2.0" }
-clap   = { version = "4.6", features = ["derive"] }
-anyhow = "1"
+# The command-line tool. The tool reads untrusted JSON, so the floor on
+# `serde_json` keeps out RUSTSEC-2026-0649, -0650 and -0659.
+clap       = { version = "4.6", features = ["derive"] }
+anyhow     = "1"
+serde_json = "1.0.157"
 
 [profile.release]
 lto           = "thin"

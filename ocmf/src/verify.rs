@@ -1,33 +1,22 @@
-//! ECDSA verification, across every algorithm `[OCMF Tab. 22]` defines.
+//! ECDSA verification, for every algorithm `[OCMF Tab. 22]` defines.
 //!
 //! # What a successful verification proves
 //!
-//! That the holder of one private key produced *these bytes*. Nothing else.
-//! Three things it does **not** prove, each answered elsewhere:
-//!
-//! - that the key belongs to the charge point the record names — that binding
-//!   is out of band by the specification's own design;
-//! - that no record was removed from the session — [`crate::session`];
-//! - that the values may be billed — that is law, tariffs and a key registry.
+//! That the holder of one private key produced *these bytes*. It does **not**
+//! prove that the key belongs to the charge point, that no record was removed
+//! from the session ([`crate::session`]), or that the values may be billed.
 //!
 //! # SHA-256, on every curve
 //!
-//! All seven algorithms hash with SHA-256, including the 384-bit curves. That
-//! rules out the convenient path through `RustCrypto`'s `Verifier`, whose default
-//! digest for secp384r1 is SHA-384: verification here is always *prehashed*
-//! with a 32-byte SHA-256 digest, and ECDSA's own `bits2int` handles the width
-//! mismatch, exactly as `BouncyCastle` does in the reference verifier.
+//! All seven algorithms hash with SHA-256, the 384-bit curves included, so
+//! verification is always *prehashed*: `RustCrypto`'s `Verifier` would use SHA-384
+//! for secp384r1.
 //!
 //! # Backends
 //!
-//! The default is pure Rust and covers secp192r1, secp256r1, secp384r1 and
-//! secp256k1. The remaining three — brainpoolP256r1, brainpoolP384r1 and
-//! secp192k1 — have no audited pure-Rust implementation on a stable release,
-//! and **all three appear in the reference corpus**, so the `backend-openssl`
-//! feature exists to cover them. An algorithm this build cannot check is
-//! reported as [`VerifyError::Unsupported`] and never as "does not verify": a
-//! missing curve and a bad signature are different facts, and only one of them
-//! is the station's fault.
+//! Six curves have a pure-Rust implementation, each behind its own feature; the
+//! default build has secp256r1. secp192k1 needs `backend-openssl`. A curve the
+//! build lacks is [`VerifyError::Unsupported`], never "does not verify".
 //!
 //! # Example
 //!
@@ -222,6 +211,9 @@ pub fn verify_with<'r, 'a>(
             ),
         })?;
     let (r, s) = split_signature(sig_bytes, curve, &mut deviations)?;
+    // Before any policy looks at `s`: a scalar outside `[1, n)` is not the high
+    // half of anything, it is not a signature.
+    let (r, s) = (pad(&r, curve)?, pad(&s, curve)?);
 
     let digest = sha256(record.signed_bytes());
 
@@ -259,12 +251,8 @@ pub fn verify_with<'r, 'a>(
     })
 }
 
-/// Checks a record against key material in whatever shape the key arrived in,
-/// using the record's own algorithm to resolve a point that names no curve.
-///
-/// This is what makes the Isabellenhütte records checkable: their key is 64
-/// bare bytes with no SEC1 prefix and no `SubjectPublicKeyInfo`, and the only
-/// thing that says which curve it lives on is the record's `SA`.
+/// Checks a record against key bytes in any recognised shape. A bare point is
+/// resolved with the record's own algorithm.
 ///
 /// # Errors
 ///
@@ -379,9 +367,7 @@ fn backend_verify(
 #[cfg(not(feature = "backend-openssl"))]
 const fn unsupported_reason(curve: Curve) -> &'static str {
     match curve {
-        Curve::Secp192k1 => {
-            "no pure-Rust secp192k1 implementation is published; enable `backend-openssl`"
-        }
+        Curve::Secp192k1 => "secp192k1 needs the `backend-openssl` feature",
         _ => "the curve's feature is not enabled in this build",
     }
 }
@@ -519,7 +505,7 @@ mod openssl_backend {
         r: &[u8],
         s: &[u8],
     ) -> Result<bool, VerifyError> {
-        let fail = || VerifyError::NotVerified;
+        let failed = |reason| move |_| VerifyError::Backend { reason };
         let group = EcGroup::from_curve_name(nid(curve)).map_err(|_| VerifyError::Unsupported {
             algorithm: curve.algorithm().as_str(),
             reason: "this OpenSSL build does not provide the curve",
@@ -527,7 +513,7 @@ mod openssl_backend {
         let off_curve = || VerifyError::KeyNotOnCurve {
             curve: curve.name(),
         };
-        let mut ctx = openssl::bn::BigNumContext::new().map_err(|_| fail())?;
+        let mut ctx = openssl::bn::BigNumContext::new().map_err(failed("allocating a context"))?;
         let point = EcPoint::from_bytes(&group, key, &mut ctx).map_err(|_| off_curve())?;
         let ec = EcKey::from_public_key(&group, &point).map_err(|_| off_curve())?;
         // `EC_KEY_check_key` is what turns "parsed as a point" into "is on the
@@ -539,11 +525,14 @@ mod openssl_backend {
         {
             return Err(VerifyError::SignatureScalars);
         }
-        let r = BigNum::from_slice(r).map_err(|_| VerifyError::SignatureScalars)?;
-        let s = BigNum::from_slice(s).map_err(|_| VerifyError::SignatureScalars)?;
+        let r = BigNum::from_slice(r).map_err(failed("reading `r`"))?;
+        let s = BigNum::from_slice(s).map_err(failed("reading `s`"))?;
         let sig =
-            EcdsaSig::from_private_components(r, s).map_err(|_| VerifyError::SignatureScalars)?;
-        Ok(sig.verify(digest, &ec).unwrap_or(false))
+            EcdsaSig::from_private_components(r, s).map_err(failed("building the signature"))?;
+        // `Err` here is OpenSSL failing, not the signature: a signature that
+        // does not match is `Ok(false)`.
+        sig.verify(digest, &ec)
+            .map_err(failed("running the verification"))
     }
 }
 
@@ -795,6 +784,25 @@ mod tests {
         assert!(pad(&[0u8; 32], curve).is_err(), "zero is not a scalar");
         assert!(pad(curve.order(), curve).is_err(), "n is zero mod n");
         assert!(pad(&[1], curve).is_ok());
+    }
+
+    #[test]
+    #[cfg(feature = "curve-p256")]
+    fn an_impossible_scalar_is_named_whatever_the_malleability_policy() {
+        let der = crate::der::write_ecdsa_signature(&[1], &[0xFF; 32]);
+        let (head, _) = KEBA.rsplit_once('|').unwrap();
+        let text = alloc::format!(
+            r#"{head}|{{"SD":"{}"}}"#,
+            crate::encoding::hex_encode_upper(&der)
+        );
+        let r = Record::parse(&text).unwrap();
+        let k = PublicKey::from_text(KEBA_KEY, None).unwrap();
+        for policy in [Malleability::Accept, Malleability::RejectHighS] {
+            assert_eq!(
+                verify_with(&r, &k, VerifyOptions::new().malleability(policy)).unwrap_err(),
+                VerifyError::SignatureScalars
+            );
+        }
     }
 
     #[test]

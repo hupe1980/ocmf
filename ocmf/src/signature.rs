@@ -112,16 +112,11 @@ impl Curve {
     /// The order `n` of the curve's base point, big-endian, exactly
     /// [`Self::field_bytes`] long.
     ///
-    /// A signature scalar is only meaningful in `[1, n)`, and `(r, s)` and
-    /// `(r, n − s)` are the same statement — so this one constant answers both
-    /// "is this scalar in range?" and "is this the high half of a malleable
-    /// pair?". Deriving the second question from `n` rather than storing a
-    /// separate half-order is deliberate: two constants per curve can disagree,
-    /// and a wrong group order looks exactly as plausible as a right one.
+    /// Whether a scalar is in `[1, n)` and whether it is the high half of a malleable
+    /// pair both follow from this one constant.
     ///
-    /// Values from SEC 2 v2.0 (the `secp*` curves) and RFC 5639 §3 (brainpool),
-    /// cross-checked in the tests against `RustCrypto`'s own constants and,
-    /// where the `backend-openssl` feature is on, against `OpenSSL`.
+    /// From SEC 2 v2.0 (the `secp*` curves) and RFC 5639 §3 (brainpool), checked in
+    /// the tests against the copies in `RustCrypto` and `OpenSSL`.
     #[must_use]
     pub const fn order(self) -> &'static [u8] {
         match self {
@@ -251,16 +246,12 @@ impl SignatureAlgorithm {
         }
     }
 
-    /// Parses an `SA` identifier, tolerating the spellings that occur.
+    /// Parses an `SA` identifier. `brainpoolP256r1`, which stations write, and
+    /// `brainpool256r1`, which `[OCMF Tab. 22]` writes, are the same algorithm; any
+    /// spelling other than the table's is reported as
+    /// [`DeviationKind::AlgorithmIdentifierSpelling`].
     ///
-    /// `brainpoolP256r1` (what stations write, and what the OCPP application
-    /// note's own table writes for the curve) and `brainpool256r1` (what
-    /// `[OCMF Tab. 22]` writes) are the same algorithm; the curve token is
-    /// matched case-insensitively. Any spelling other than the table's is
-    /// reported as [`DeviationKind::AlgorithmIdentifierSpelling`].
-    ///
-    /// `None` for an identifier outside the table — which is reported by the
-    /// caller and refused at verification time, never by losing the record.
+    /// `None` for an identifier outside the table.
     #[must_use]
     pub fn parse(raw: &str, at: Location, dev: &mut Vec<Deviation>) -> Option<Self> {
         let alg = Self::parse_quiet(raw)?;

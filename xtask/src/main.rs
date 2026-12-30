@@ -1,20 +1,15 @@
-//! Repository chores that CI enforces.
+//! Repository chores, most of them enforced in CI:
 //!
-//! Each of these exists because a promise in the README would otherwise be a
-//! promise nobody checks:
+//! - `no-floats` — no `f32` or `f64` in the library sources.
+//! - `spec-coverage` — every value in the specification's tables exists in code.
+//! - `corpus-report` — the field measurements the documentation quotes.
+//! - `deps` — one generation of the curve stack, no pre-release crate outside
+//!   `curve-p192`, and nothing of the command-line tool in a library build.
+//! - `conformance-gen` — writes `conformance/suite.json`.
+//! - `spec-sync` — fetches the pinned sources and reports drift.
 //!
-//! - `no-floats`  — "money is never a float", proved over the library sources.
-//! - `spec-coverage` — every value in the specification's tables is represented
-//!   in code, checked against the fetched specification itself.
-//! - `corpus-report` — reproduces the field measurements the design rests on.
-//! - `deps` — one generation of the curve stack, and no pre-release crate
-//!   unless `curve-p192` asks for one.
-//! - `spec-sync` — re-fetches the pinned sources and reports drift, including
-//!   the OCA application note, which is a PDF and is therefore pinned by
-//!   content hash rather than by commit.
-//!
-//! The fetched sources are not redistributable, so they live in a git-ignored
-//! reference directory (see [`reference_dir`]) and never in the repository.
+//! The sources are not redistributable, so they live in a git-ignored directory
+//! (see [`reference_dir`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -218,13 +213,14 @@ fn spec_coverage() -> Result<()> {
     );
 }
 
-/// The library's dependency graph under a feature set, one `name vX.Y.Z` per line.
-fn graph(features: &str) -> Result<BTreeSet<String>> {
+/// The dependency graph under a feature set, one `name vX.Y.Z` per line.
+fn graph(features: &[&str]) -> Result<BTreeSet<String>> {
     let out = Command::new(env!("CARGO"))
         .args([
             "tree", "-p", "ocmf", "-e", "normal", "--prefix", "none", "--color", "never",
         ])
-        .args(["-f", "{p}", "--no-default-features", "--features", features])
+        .args(["-f", "{p}"])
+        .args(features)
         .current_dir(root())
         .output()
         .context("running cargo tree")?;
@@ -241,7 +237,8 @@ fn graph(features: &str) -> Result<BTreeSet<String>> {
         .collect())
 }
 
-/// One generation of the curve stack, and no pre-release outside `curve-p192`.
+/// One generation of the curve stack, no pre-release outside `curve-p192`, and
+/// none of the tool's dependencies in the library.
 ///
 /// Two generations of curve arithmetic in a crate whose job is to be trusted
 /// is two places to be wrong — and the last time the workspace sat on an old
@@ -260,7 +257,7 @@ fn deps() -> Result<()> {
     const NO_P192: &str = "std,verify,sign,session,curve-p256,curve-p384,curve-k256,\
                            curve-bp256,curve-bp384,ocpp,xml,serde,backend-openssl";
     let mut problems = Vec::new();
-    let all = graph(ALL)?;
+    let all = graph(&["--no-default-features", "--features", ALL])?;
     for name in STACK {
         let versions: Vec<_> = all
             .iter()
@@ -275,11 +272,26 @@ fn deps() -> Result<()> {
             .nth(1)
             .is_some_and(|v| v.trim_start_matches('v').contains('-'))
     };
-    for p in graph(NO_P192)?.iter().filter(is_pre) {
+    for p in graph(&["--no-default-features", "--features", NO_P192])?
+        .iter()
+        .filter(is_pre)
+    {
         problems.push(format!("pre-release outside `curve-p192`: {p}"));
     }
+    // The binary shares a crate with the library, and must not share its bill:
+    // not with the defaults, and not with everything the library offers.
+    for features in [&[][..], &["--features", "full,backend-openssl"]] {
+        for p in graph(features)? {
+            if ["clap", "anyhow", "serde_json"].contains(&p.split(' ').next().unwrap_or("")) {
+                problems.push(format!("{p} outside `cli`, with {features:?}"));
+            }
+        }
+    }
     if problems.is_empty() {
-        println!("deps: one curve-stack generation; no pre-release outside `curve-p192`");
+        println!(
+            "deps: one curve-stack generation; no pre-release outside `curve-p192`; \
+             nothing of the tool outside `cli`"
+        );
         return Ok(());
     }
     for p in &problems {

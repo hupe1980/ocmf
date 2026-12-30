@@ -1,29 +1,12 @@
 //! A serialisable report *about* a record — never the record itself.
 //!
-//! # Why this is not `impl Serialize for Record`
+//! A record's only faithful serialisation is its own text, so [`Record`] is
+//! neither `Serialize` nor `Deserialize`: store
+//! [`Record::as_str`](crate::Record::as_str). A report carries that text verbatim
+//! next to everything derived from it.
 //!
-//! A record's only faithful serialisation is its own text. Deriving
-//! `Serialize`/`Deserialize` on [`Record`] would invite exactly the bug this
-//! crate exists to prevent: a struct goes into a database, comes back out, is
-//! re-serialised, and the bytes the signature covers are no longer the bytes
-//! that were signed. There is therefore **no `Deserialize` anywhere in this
-//! crate**, and the way to store a record is to store
-//! [`Record::as_str`](crate::Record::as_str).
-//!
-//! What a CSMS, a billing pipeline or a support tool actually wants is a
-//! *report*: what the record says, what it deviates from, what it hashes to.
-//! That is this module. It owns its data, it is `Serialize`, and it carries the
-//! record verbatim alongside so that nothing is lost — but it is documented,
-//! named and shaped as a derived view.
-//!
-//! # Decimals are strings here
-//!
-//! `RV` states a number of valid decimal places, and JSON numbers go through
-//! `f64` in most consumers — which is the whole reason
-//! [`Number`](crate::Number) exists. So every quantity in this module is the
-//! decimal's **exact text**, with its scale beside it. A consumer that wants
-//! arithmetic parses the string; a consumer that wants to display it already
-//! has what the meter wrote.
+//! Quantities are the decimal's **exact text** with its scale beside it, because
+//! most consumers read a JSON number through `f64`.
 //!
 //! # Example
 //!
@@ -115,6 +98,9 @@ pub struct ReadingSummary {
     pub billable: bool,
     /// Which fields this reading wrote rather than inherited.
     pub explicit: Vec<&'static str>,
+    /// The fields that were written and cannot be relied on: unreadable, or
+    /// written more than once.
+    pub doubtful: Vec<&'static str>,
 }
 
 /// A register's begin, end and difference within one record.
@@ -344,6 +330,7 @@ fn summarise_reading(r: &Reading<'_>) -> ReadingSummary {
         state: r.state().map(crate::payload::MeterState::letter),
         billable: r.is_billable(),
         explicit: r.explicit().fields().collect(),
+        doubtful: r.doubtful().fields().collect(),
     }
 }
 
